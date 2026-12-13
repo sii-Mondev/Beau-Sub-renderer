@@ -1,0 +1,55 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Outfit", system-ui, sans-serif;
+  --font-sans: "Plus Jakarta Sans", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+}
+
+:root {
+  --bg-canvas: #F4F2ED;
+  --bg-surface: #FFFFFF;
+  --bg-recessed: #E9E5DC;
+  --bg-cinema: #111110;
+  --ink-primary: #141413;
+  --ink-secondary: #57534E;
+  --border-grid: #D1CBC0;
+  --border-ink: #18181B;
+  --accent-vermilion: #D9381E;
+  --accent-cobalt: #1D4ED8;
+  --accent-cadmium: #D97706;
+}
+
+@layer base {
+  html, body {
+    background-color: var(--bg-canvas);
+    color: var(--ink-primary);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: var(--font-display);
+    text-wrap: balance;
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Custom crisp scrollbar for dense editor tables */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: var(--bg-recessed);
+}
+::-webkit-scrollbar-thumb {
+  background: #B8B1A4;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #8D8679;
+}

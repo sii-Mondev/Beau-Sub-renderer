@@ -1,0 +1,395 @@
+export const BACKDROP_VERT_SRC = `#version 300 es
+precision highp float;
+
+out vec2 v_uv;
+
+void main() {
+  // Fullscreen triangle strip from vertex ID
+  vec2 pos = vec2(
+    float((gl_VertexID & 1) << 2) - 1.0,
+    float((gl_VertexID & 2) << 1) - 1.0
+  );
+  v_uv = pos * 0.5 + 0.5;
+  gl_Position = vec4(pos, 0.0, 1.0);
+}
+`;
+
+export const BACKDROP_FRAG_SRC = `#version 300 es
+precision highp float;
+
+in vec2 v_uv;
+out vec4 fragColor;
+
+uniform vec2 u_resolution;
+uniform float u_time;
+uniform int u_pattern;
+
+float sdCircle(vec2 p, float r) {
+  return length(p) - r;
+}
+
+float sdBox(vec2 p, vec2 b) {
+  vec2 d = abs(p) - b;
+  return length(max(d, 0.0)) + min(max(d.x, d.y), 0.0);
+}
+
+void main() {
+  vec2 uv = v_uv;
+  float aspect = u_resolution.x / max(u_resolution.y, 1.0);
+  vec2 p = (uv - 0.5) * vec2(aspect, 1.0);
+
+  vec3 col = vec3(0.066, 0.066, 0.062);
+
+  if (u_pattern == 0) {
+    // Pattern 0: Bauhaus Geometric Studio Grid
+    vec2 grid = abs(fract(p * 8.0 - 0.5) - 0.5) / fwidth(p * 8.0);
+    float line = 1.0 - min(min(grid.x, grid.y), 1.0);
+    col = mix(col, vec3(0.14, 0.135, 0.125), line * 0.65);
+
+    // Subtle moving geometric Bauhaus accents (low-key for high subtitle legibility)
+    vec2 cPos = p - vec2(sin(u_time * 0.45) * 0.32, cos(u_time * 0.35) * 0.14);
+    float cMask = smoothstep(0.015, 0.0, abs(sdCircle(cPos, 0.24)));
+    float cFill = smoothstep(0.005, -0.005, sdCircle(cPos, 0.24));
+    col = mix(col, vec3(0.12, 0.20, 0.42), cFill * 0.32);
+    col = mix(col, vec3(0.24, 0.42, 0.85), cMask * 0.55);
+
+    vec2 bPos = p - vec2(-0.42 + cos(u_time * 0.3) * 0.08, 0.12);
+    float bFill = smoothstep(0.004, -0.004, sdBox(bPos, vec2(0.16, 0.16)));
+    col = mix(col, vec3(0.55, 0.16, 0.10), bFill * 0.28);
+
+    vec2 yPos = p - vec2(0.48, -0.18 + sin(u_time * 0.5) * 0.06);
+    float yFill = smoothstep(0.004, -0.004, sdCircle(yPos, 0.11));
+    col = mix(col, vec3(0.62, 0.45, 0.08), yFill * 0.30);
+
+    // Title-safe 90% architectural frame
+    float safe90 = abs(sdBox(p, vec2(aspect * 0.45, 0.45)));
+    float safeLine = smoothstep(0.003, 0.0, safe90);
+    col = mix(col, vec3(0.28, 0.26, 0.24), safeLine * 0.45);
+  } else if (u_pattern == 1) {
+    // Pattern 1: SMPTE Broadcast Calibration Bars
+    float idx = floor(uv.x * 7.0);
+    vec3 bar = vec3(0.75);
+    if (idx < 0.5) bar = vec3(0.72, 0.72, 0.72);
+    else if (idx < 1.5) bar = vec3(0.72, 0.72, 0.10);
+    else if (idx < 2.5) bar = vec3(0.10, 0.72, 0.72);
+    else if (idx < 3.5) bar = vec3(0.10, 0.72, 0.10);
+    else if (idx < 4.5) bar = vec3(0.72, 0.10, 0.72);
+    else if (idx < 5.5) bar = vec3(0.72, 0.10, 0.10);
+    else bar = vec3(0.10, 0.10, 0.72);
+
+    if (uv.y < 0.25) {
+      bar = mix(vec3(0.05), vec3(0.22), step(0.5, fract(uv.x * 4.0)));
+    } else if (uv.y < 0.32) {
+      bar = vec3(0.08, 0.12, 0.28);
+    }
+    // Keep brightness calibrated so white/amber subtitles remain readable
+    col = bar * 0.36;
+    float sweep = exp(-pow((uv.x - fract(u_time * 0.18)) * 28.0, 2.0));
+    col += vec3(0.08) * sweep;
+  } else if (u_pattern == 2) {
+    // Pattern 2: Radial Motion Calibration Reticle
+    float r = length(p);
+    float rings = smoothstep(0.004, 0.0, abs(fract(r * 6.0) - 0.5) - 0.02);
+    float crossHair = smoothstep(0.0025, 0.0, min(abs(p.x), abs(p.y)));
+    float angle = atan(p.y, p.x);
+    float sweepAng = mod(angle + u_time * 1.6, 6.2831853);
+    float radar = smoothstep(1.2, 0.0, sweepAng) * 0.22;
+    col = vec3(0.06, 0.065, 0.075);
+    col += vec3(0.16, 0.28, 0.55) * radar * step(r, 0.46);
+    col = mix(col, vec3(0.28, 0.29, 0.31), max(rings, crossHair) * 0.5);
+  } else {
+    // Pattern 3: Dark Chroma Studio Gradient
+    float vignette = 1.0 - dot(p * 0.85, p * 0.85);
+    col = mix(vec3(0.04, 0.042, 0.046), vec3(0.13, 0.14, 0.16), clamp(vignette, 0.0, 1.0));
+    float dither = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);
+    col += (dither - 0.5) * 0.012;
+  }
+
+  fragColor = vec4(col, 1.0);
+}
+`;
+
+export const GLYPH_VERT_SRC = `#version 300 es
+precision highp float;
+
+// Unit quad vertex (0..1)
+layout(location = 0) in vec2 a_corner;
+
+// Per-instance attributes
+layout(location = 1) in vec4 a_rect;      // x, y, w, h in canvas pixels
+layout(location = 2) in vec4 a_uvRect;    // u0, v0, u1, v1 in atlas
+layout(location = 3) in vec4 a_anim;      // karaokeProg, glow, alpha, chromaSplit
+layout(location = 4) in vec2 a_rotScale;  // rotationRad, scale
+
+uniform vec2 u_resolution;
+
+out vec2 v_uv;
+out vec2 v_localUv;
+out float v_karaokeProg;
+out float v_glow;
+out float v_alpha;
+out float v_chromaSplit;
+
+void main() {
+  vec2 centered = (a_corner - 0.5) * a_rect.zw * a_rotScale.y;
+  float c = cos(a_rotScale.x);
+  float s = sin(a_rotScale.x);
+  vec2 rotated = vec2(
+    centered.x * c - centered.y * s,
+    centered.x * s + centered.y * c
+  );
+
+  vec2 centerPos = a_rect.xy + a_rect.zw * 0.5;
+  vec2 pixelPos = centerPos + rotated;
+
+  // Convert pixel coordinates (top-left origin) to NDC (-1..1, Y-up)
+  vec2 ndc = (pixelPos / u_resolution) * 2.0 - 1.0;
+  ndc.y = -ndc.y;
+
+  v_uv = mix(a_uvRect.xy, a_uvRect.zw, a_corner);
+  v_localUv = a_corner;
+  v_karaokeProg = a_anim.x;
+  v_glow = a_anim.y;
+  v_alpha = a_anim.z;
+  v_chromaSplit = a_anim.w;
+
+  gl_Position = vec4(ndc, 0.0, 1.0);
+}
+`;
+
+export const GLYPH_FRAG_SRC = `#version 300 es
+precision highp float;
+
+in vec2 v_uv;
+in vec2 v_localUv;
+in float v_karaokeProg;
+in float v_glow;
+in float v_alpha;
+in float v_chromaSplit;
+
+out vec4 fragColor;
+
+uniform sampler2D u_atlas;
+uniform vec2 u_atlasTexel;
+uniform vec4 u_baseColor;
+uniform vec4 u_karaokeColor;
+uniform vec4 u_outlineColor;
+uniform vec4 u_shadowColor;
+uniform float u_outlineWidth;
+uniform float u_outlineSoftness;
+uniform vec2 u_shadowOffset;
+uniform float u_glowRadius;
+uniform float u_chromaOffset;
+
+void main() {
+  vec2 sampleRG = texture(u_atlas, v_uv).rg;
+  float sdf = sampleRG.r;
+  float crispAlpha = sampleRG.g;
+
+  // Anti-aliased SDF edge (0.5 is glyph boundary)
+  float edgeWidth = max(fwidth(sdf), 0.025) * u_outlineSoftness;
+  float fillMask = smoothstep(0.5 - edgeWidth, 0.5 + edgeWidth, sdf);
+  fillMask = max(fillMask, crispAlpha * 0.92);
+
+  // SDF Outline
+  float outThreshold = clamp(0.5 - u_outlineWidth * 0.045, 0.06, 0.49);
+  float outlineMask = smoothstep(outThreshold - edgeWidth, outThreshold + edgeWidth, sdf);
+
+  // Soft Drop Shadow via UV offset
+  vec2 shadowUv = v_uv - u_shadowOffset * u_atlasTexel * 0.45;
+  float shadowSdf = texture(u_atlas, shadowUv).r;
+  float shadowMask = smoothstep(outThreshold - 0.12, outThreshold + 0.08, shadowSdf);
+
+  // Karaoke horizontal wipe inside each glyph + syllable glow pulse
+  float wipeEdge = smoothstep(v_karaokeProg - 0.14, v_karaokeProg + 0.04, v_localUv.x);
+  float kFill = 1.0 - wipeEdge;
+  vec3 fillRgb = mix(u_baseColor.rgb, u_karaokeColor.rgb, kFill);
+
+  // Chromatic aberration split when active
+  float totalChroma = (v_chromaSplit + u_chromaOffset * v_glow) * u_atlasTexel.x * 1.4;
+  if (totalChroma > 0.0001) {
+    float rMask = texture(u_atlas, v_uv + vec2(totalChroma, 0.0)).r;
+    float bMask = texture(u_atlas, v_uv - vec2(totalChroma, 0.0)).r;
+    float rEdge = smoothstep(0.46, 0.54, rMask);
+    float bEdge = smoothstep(0.46, 0.54, bMask);
+    fillRgb.r = max(fillRgb.r, rEdge * 0.95);
+    fillRgb.b = max(fillRgb.b, bEdge * 0.95);
+    fillMask = max(fillMask, max(rEdge, bEdge) * 0.72);
+  }
+
+  // Halo glow around active karaoke syllables
+  float haloStart = clamp(outThreshold - 0.18 * u_glowRadius, 0.02, outThreshold);
+  float haloMask = smoothstep(haloStart, outThreshold, sdf) * v_glow;
+
+  // Composite back-to-front: shadow -> halo glow -> outline -> fill
+  vec4 outCol = vec4(0.0);
+
+  vec4 sh = vec4(u_shadowColor.rgb, u_shadowColor.a * shadowMask);
+  outCol = sh;
+
+  vec4 glw = vec4(u_karaokeColor.rgb * 1.25, haloMask * 0.65);
+  outCol.rgb = glw.rgb * glw.a + outCol.rgb * (1.0 - glw.a);
+  outCol.a = glw.a + outCol.a * (1.0 - glw.a);
+
+  float onlyOutline = clamp(outlineMask - fillMask, 0.0, 1.0);
+  vec4 ol = vec4(u_outlineColor.rgb, u_outlineColor.a * onlyOutline);
+  outCol.rgb = ol.rgb * ol.a + outCol.rgb * (1.0 - ol.a);
+  outCol.a = ol.a + outCol.a * (1.0 - ol.a);
+
+  vec4 fg = vec4(fillRgb + u_karaokeColor.rgb * (v_glow * 0.22), fillMask);
+  outCol.rgb = fg.rgb * fg.a + outCol.rgb * (1.0 - fg.a);
+  outCol.a = fg.a + outCol.a * (1.0 - fg.a);
+
+  outCol.a *= v_alpha;
+  outCol.rgb *= v_alpha;
+
+  if (outCol.a < 0.004) discard;
+  fragColor = outCol;
+}
+`;
+
+export interface ShaderPreset {
+  id: string;
+  name: string;
+  description: string;
+  fragSrc: string;
+}
+
+export const SHADER_PRESETS: ShaderPreset[] = [
+  {
+    id: 'default-sdf',
+    name: 'Bauhaus SDF Karaoke',
+    description: 'Clean SDF outline, soft drop shadow, horizontal karaoke wipe, and syllable halo glow.',
+    fragSrc: GLYPH_FRAG_SRC,
+  },
+  {
+    id: 'neon-scanline',
+    name: 'Broadcast Scanline Pulse',
+    description: 'Adds crisp CRT scanline modulation and luminous rim highlight across active karaoke glyphs.',
+    fragSrc: `#version 300 es
+precision highp float;
+
+in vec2 v_uv;
+in vec2 v_localUv;
+in float v_karaokeProg;
+in float v_glow;
+in float v_alpha;
+in float v_chromaSplit;
+
+out vec4 fragColor;
+
+uniform sampler2D u_atlas;
+uniform vec2 u_atlasTexel;
+uniform vec4 u_baseColor;
+uniform vec4 u_karaokeColor;
+uniform vec4 u_outlineColor;
+uniform vec4 u_shadowColor;
+uniform float u_outlineWidth;
+uniform float u_outlineSoftness;
+uniform vec2 u_shadowOffset;
+uniform float u_glowRadius;
+uniform float u_chromaOffset;
+
+void main() {
+  vec2 sampleRG = texture(u_atlas, v_uv).rg;
+  float sdf = sampleRG.r;
+  float crispAlpha = sampleRG.g;
+
+  float edgeWidth = max(fwidth(sdf), 0.025) * u_outlineSoftness;
+  float fillMask = max(smoothstep(0.5 - edgeWidth, 0.5 + edgeWidth, sdf), crispAlpha * 0.9);
+  float outThreshold = clamp(0.5 - u_outlineWidth * 0.045, 0.06, 0.49);
+  float outlineMask = smoothstep(outThreshold - edgeWidth, outThreshold + edgeWidth, sdf);
+
+  float scan = 0.85 + 0.15 * sin(gl_FragCoord.y * 1.4);
+  float wipe = 1.0 - smoothstep(v_karaokeProg - 0.12, v_karaokeProg + 0.05, v_localUv.x);
+  vec3 fillRgb = mix(u_baseColor.rgb, u_karaokeColor.rgb * 1.15, wipe) * scan;
+
+  float haloStart = clamp(outThreshold - 0.22 * u_glowRadius, 0.02, outThreshold);
+  float haloMask = smoothstep(haloStart, outThreshold, sdf) * v_glow;
+
+  vec4 outCol = vec4(0.0);
+  vec4 glw = vec4(u_karaokeColor.rgb * 1.2, haloMask * 0.72);
+  outCol.rgb = glw.rgb * glw.a;
+  outCol.a = glw.a;
+
+  float onlyOutline = clamp(outlineMask - fillMask, 0.0, 1.0);
+  vec4 ol = vec4(u_outlineColor.rgb, u_outlineColor.a * onlyOutline);
+  outCol.rgb = ol.rgb * ol.a + outCol.rgb * (1.0 - ol.a);
+  outCol.a = ol.a + outCol.a * (1.0 - ol.a);
+
+  vec4 fg = vec4(fillRgb + u_karaokeColor.rgb * (v_glow * 0.25), fillMask);
+  outCol.rgb = fg.rgb * fg.a + outCol.rgb * (1.0 - fg.a);
+  outCol.a = fg.a + outCol.a * (1.0 - fg.a);
+
+  outCol.a *= v_alpha;
+  outCol.rgb *= v_alpha;
+
+  if (outCol.a < 0.004) discard;
+  fragColor = outCol;
+}
+`,
+  },
+  {
+    id: 'gradient-duotone',
+    name: 'Bauhaus Duotone Sweep',
+    description: 'Vertical geometric gradient across glyphs that locks to the primary karaoke accent on beat.',
+    fragSrc: `#version 300 es
+precision highp float;
+
+in vec2 v_uv;
+in vec2 v_localUv;
+in float v_karaokeProg;
+in float v_glow;
+in float v_alpha;
+in float v_chromaSplit;
+
+out vec4 fragColor;
+
+uniform sampler2D u_atlas;
+uniform vec2 u_atlasTexel;
+uniform vec4 u_baseColor;
+uniform vec4 u_karaokeColor;
+uniform vec4 u_outlineColor;
+uniform vec4 u_shadowColor;
+uniform float u_outlineWidth;
+uniform float u_outlineSoftness;
+uniform vec2 u_shadowOffset;
+uniform float u_glowRadius;
+uniform float u_chromaOffset;
+
+void main() {
+  vec2 sampleRG = texture(u_atlas, v_uv).rg;
+  float sdf = sampleRG.r;
+  float crispAlpha = sampleRG.g;
+
+  float edgeWidth = max(fwidth(sdf), 0.025) * u_outlineSoftness;
+  float fillMask = max(smoothstep(0.5 - edgeWidth, 0.5 + edgeWidth, sdf), crispAlpha * 0.92);
+  float outThreshold = clamp(0.5 - u_outlineWidth * 0.045, 0.06, 0.49);
+  float outlineMask = smoothstep(outThreshold - edgeWidth, outThreshold + edgeWidth, sdf);
+
+  vec3 topCol = mix(u_baseColor.rgb, u_karaokeColor.rgb, 0.35);
+  vec3 gradCol = mix(topCol, u_baseColor.rgb * 0.78, v_localUv.y);
+  float wipe = 1.0 - smoothstep(v_karaokeProg - 0.08, v_karaokeProg + 0.02, v_localUv.x);
+  vec3 fillRgb = mix(gradCol, u_karaokeColor.rgb, wipe);
+
+  vec2 shadowUv = v_uv - u_shadowOffset * u_atlasTexel * 0.5;
+  float shadowMask = smoothstep(outThreshold - 0.1, outThreshold + 0.06, texture(u_atlas, shadowUv).r);
+
+  vec4 outCol = vec4(u_shadowColor.rgb * (u_shadowColor.a * shadowMask), u_shadowColor.a * shadowMask);
+  float onlyOutline = clamp(outlineMask - fillMask, 0.0, 1.0);
+  vec4 ol = vec4(u_outlineColor.rgb, u_outlineColor.a * onlyOutline);
+  outCol.rgb = ol.rgb * ol.a + outCol.rgb * (1.0 - ol.a);
+  outCol.a = ol.a + outCol.a * (1.0 - ol.a);
+
+  vec4 fg = vec4(fillRgb + vec3(v_glow * 0.18), fillMask);
+  outCol.rgb = fg.rgb * fg.a + outCol.rgb * (1.0 - fg.a);
+  outCol.a = fg.a + outCol.a * (1.0 - fg.a);
+
+  outCol.a *= v_alpha;
+  outCol.rgb *= v_alpha;
+  if (outCol.a < 0.004) discard;
+  fragColor = outCol;
+}
+`,
+  },
+];

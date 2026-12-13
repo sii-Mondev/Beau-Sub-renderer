@@ -1,0 +1,6 @@
+{
+  "name": "KlangSub",
+  "description": "Custom subtitle and karaoke shader studio with WebAssembly shaping, WebGL2 OpenGL ES 3.0 preview, and downloadable Windows SDL3 C++20 source.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
