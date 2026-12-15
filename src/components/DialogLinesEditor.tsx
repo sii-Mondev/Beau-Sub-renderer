@@ -14,16 +14,16 @@ import {
   parseKaraokeText,
   parseTimestampMs,
   serializeKaraokeSyllables,
-} from '../parser/ksubParser';
+} from '../parser/cssSubParser';
 import type {
-  KsubDocument,
+  CssSubDocument,
   ParseDiagnostic,
   SubtitleCue,
 } from '../types/subtitle';
 
 interface DialogLinesEditorProps {
-  doc: KsubDocument;
-  ksubSource: string;
+  doc: CssSubDocument;
+  cssSubSource: string;
   selectedCueId: string | null;
   currentTimeMs: number;
   diagnostics: ParseDiagnostic[];
@@ -34,13 +34,13 @@ interface DialogLinesEditorProps {
   onAddCue: () => void;
   onDuplicateCue: (id: string) => void;
   onDeleteCue: (id: string) => void;
-  onChangeKsubSource: (src: string) => void;
+  onChangeCssSubSource: (src: string) => void;
   onResetDefault: () => void;
 }
 
 export const DialogLinesEditor: React.FC<DialogLinesEditorProps> = ({
   doc,
-  ksubSource,
+  cssSubSource,
   selectedCueId,
   currentTimeMs,
   diagnostics,
@@ -51,7 +51,7 @@ export const DialogLinesEditor: React.FC<DialogLinesEditorProps> = ({
   onAddCue,
   onDuplicateCue,
   onDeleteCue,
-  onChangeKsubSource,
+  onChangeCssSubSource,
   onResetDefault,
 }) => {
   const [tab, setTab] = useState<'lines' | 'code'>('lines');
@@ -114,7 +114,7 @@ export const DialogLinesEditor: React.FC<DialogLinesEditorProps> = ({
                 : 'text-[#57534E] hover:text-[#141413]'
             }`}
           >
-            CSS Syntax (.ksub)
+            CSS Syntax (.csssub)
           </button>
         </div>
 
@@ -415,11 +415,11 @@ export const DialogLinesEditor: React.FC<DialogLinesEditorProps> = ({
       ) : (
         <div className="flex flex-1 flex-col">
           <textarea
-            value={ksubSource}
-            onChange={(e) => onChangeKsubSource(e.target.value)}
+            value={cssSubSource}
+            onChange={(e) => onChangeCssSubSource(e.target.value)}
             spellCheck={false}
             className="h-[520px] w-full flex-1 resize-none bg-[#141413] p-4 font-mono text-xs leading-relaxed text-[#F4F2ED] focus:outline-none"
-            aria-label="CSS-like .ksub subtitle source editor"
+            aria-label="CSS-like .csssub subtitle source editor"
           />
         </div>
       )}

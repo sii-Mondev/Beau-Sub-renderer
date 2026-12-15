@@ -2,10 +2,10 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Monitor, Pause, Play } from 'lucide-react';
 import { WebGLSubtitleRenderer } from '../engine/webglSubtitleRenderer';
 import type { WasmTextPipeline } from '../engine/wasmTextPipeline';
-import { formatTimestampMs } from '../parser/ksubParser';
+import { formatTimestampMs } from '../parser/cssSubParser';
 import type {
   BackdropPattern,
-  KsubDocument,
+  CssSubDocument,
   ResolutionPreset,
   ShaderUniformParams,
 } from '../types/subtitle';
@@ -14,7 +14,7 @@ interface WebGLViewportProps {
   pipeline: WasmTextPipeline;
   wasmReady: boolean;
   wasmError: string | null;
-  doc: KsubDocument;
+  doc: CssSubDocument;
   currentTimeMs: number;
   durationMs: number;
   isPlaying: boolean;
@@ -65,6 +65,7 @@ export const WebGLViewport: React.FC<WebGLViewportProps> = ({
   const hudTrackRef = useRef<HTMLDivElement | null>(null);
   const [glError, setGlError] = useState<string | null>(null);
   const [glyphCount, setGlyphCount] = useState(0);
+  const [debugBackdrop, setDebugBackdrop] = useState(true);
   const [stageHovered, setStageHovered] = useState(false);
   const [hudScrubbing, setHudScrubbing] = useState(false);
 
@@ -139,7 +140,8 @@ export const WebGLViewport: React.FC<WebGLViewportProps> = ({
       activeCues,
       doc.styles,
       pipeline,
-      shaderParams
+      shaderParams,
+      debugBackdrop
     );
     setGlyphCount(stats.renderedGlyphs);
   }, [
@@ -151,6 +153,7 @@ export const WebGLViewport: React.FC<WebGLViewportProps> = ({
     pipeline,
     shaderParams,
     glyphFragSrc,
+    debugBackdrop,
   ]);
 
   return (
@@ -172,9 +175,24 @@ export const WebGLViewport: React.FC<WebGLViewportProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setDebugBackdrop((b) => !b)}
+            title="Toggle Pass 1 RenderTestBackdrop() debug scene (off = transparent subtitle-only pass)"
+            className={`border px-2.5 py-1 text-xs font-medium whitespace-nowrap shrink-0 transition-colors duration-150 ${
+              debugBackdrop
+                ? 'border-[#141413] bg-[#141413] text-[#F4F2ED]'
+                : 'border-[#D1CBC0] bg-[#F4F2ED] text-[#57534E] hover:text-[#141413]'
+            }`}
+          >
+            Test Scene
+          </button>
+
           {/* Backdrop pattern segmented control */}
           <div
-            className="flex items-center border border-[#D1CBC0] bg-[#F4F2ED] p-0.5"
+            className={`flex items-center border border-[#D1CBC0] bg-[#F4F2ED] p-0.5 transition-opacity ${
+              debugBackdrop ? 'opacity-100' : 'opacity-45 pointer-events-none'
+            }`}
             role="group"
             aria-label="Backdrop test pattern"
           >

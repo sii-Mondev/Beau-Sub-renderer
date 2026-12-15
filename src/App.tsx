@@ -9,25 +9,25 @@ import { WebGLViewport } from './components/WebGLViewport';
 import { WasmTextPipeline } from './engine/wasmTextPipeline';
 import { downloadCppSourceZip } from './export/cppProjectGenerator';
 import {
-  DEFAULT_KSUB_SOURCE,
+  DEFAULT_CSSSUB_SOURCE,
   parseKaraokeText,
-  parseKsubSource,
+  parseCssSubSource,
   serializeKaraokeSyllables,
-  serializeKsubDocument,
-} from './parser/ksubParser';
+  serializeCssSubDocument,
+} from './parser/cssSubParser';
 import { GLYPH_FRAG_SRC } from './shaders/glslShaders';
 import type {
   BackdropPattern,
+  CssSubDocument,
   KaraokeSyllable,
-  KsubDocument,
   ResolutionPreset,
   ShaderUniformParams,
   StudioView,
   SubtitleCue,
 } from './types/subtitle';
 
-const STORAGE_KSUB_KEY = 'klangsub.ksubSource.v1';
-const STORAGE_SHADER_KEY = 'klangsub.glyphFrag.v1';
+const STORAGE_CSSSUB_KEY = 'cssub.source.v1';
+const STORAGE_SHADER_KEY = 'cssub.glyphFrag.v1';
 
 const PATTERNS_ORDER: BackdropPattern[] = [
   'bauhaus-grid',
@@ -38,28 +38,42 @@ const PATTERNS_ORDER: BackdropPattern[] = [
 
 export default function App() {
   const [activeView, setActiveView] = useState<StudioView>('studio');
-  const [ksubSource, setKsubSource] = useState<string>(() => {
+  const [cssSubSource, setCssSubSource] = useState<string>(() => {
     try {
-      return localStorage.getItem(STORAGE_KSUB_KEY) || DEFAULT_KSUB_SOURCE;
+      return (
+        localStorage.getItem(STORAGE_CSSSUB_KEY) ||
+        localStorage.getItem('cssub.ksubSource.v1') ||
+        localStorage.getItem('klangsub.ksubSource.v1') ||
+        DEFAULT_CSSSUB_SOURCE
+      );
     } catch {
-      return DEFAULT_KSUB_SOURCE;
+      return DEFAULT_CSSSUB_SOURCE;
     }
   });
   const [glyphFragSrc, setGlyphFragSrc] = useState<string>(() => {
     try {
-      return localStorage.getItem(STORAGE_SHADER_KEY) || GLYPH_FRAG_SRC;
+      return (
+        localStorage.getItem(STORAGE_SHADER_KEY) ||
+        localStorage.getItem('klangsub.glyphFrag.v1') ||
+        GLYPH_FRAG_SRC
+      );
     } catch {
       return GLYPH_FRAG_SRC;
     }
   });
 
-  const [doc, setDoc] = useState<KsubDocument>(() =>
-    parseKsubSource(
+  const [doc, setDoc] = useState<CssSubDocument>(() =>
+    parseCssSubSource(
       (() => {
         try {
-          return localStorage.getItem(STORAGE_KSUB_KEY) || DEFAULT_KSUB_SOURCE;
+          return (
+            localStorage.getItem(STORAGE_CSSSUB_KEY) ||
+            localStorage.getItem('cssub.ksubSource.v1') ||
+            localStorage.getItem('klangsub.ksubSource.v1') ||
+            DEFAULT_CSSSUB_SOURCE
+          );
         } catch {
-          return DEFAULT_KSUB_SOURCE;
+          return DEFAULT_CSSSUB_SOURCE;
         }
       })()
     )
@@ -70,7 +84,7 @@ export default function App() {
   );
   const [currentTimeMs, setCurrentTimeMs] = useState<number>(650);
   const [isPlaying, setIsPlaying] = useState<boolean>(true);
-  const [loopEnabled, setLoopEnabled] = useState<boolean>(true);
+  const [loopEnabled, setLoopEnabled] = useState<boolean>(false);
   const [playbackRate, setPlaybackRate] = useState<number>(1);
   const [pattern, setPattern] = useState<BackdropPattern>('bauhaus-grid');
   const [resolution, setResolution] = useState<ResolutionPreset>('1080p');
@@ -146,9 +160,18 @@ export default function App() {
     return () => cancelAnimationFrame(rafId);
   }, [isPlaying, playbackRate, durationMs, loopEnabled]);
 
-  const handleChangeKsubSource = useCallback((nextSrc: string) => {
-    setKsubSource(nextSrc);
-    const parsed = parseKsubSource(nextSrc);
+  const handleTogglePlay = useCallback(() => {
+    setIsPlaying((prev) => {
+      if (!prev && currentTimeMs >= durationMs - 10) {
+        setCurrentTimeMs(0);
+      }
+      return !prev;
+    });
+  }, [currentTimeMs, durationMs]);
+
+  const handleChangeCssSubSource = useCallback((nextSrc: string) => {
+    setCssSubSource(nextSrc);
+    const parsed = parseCssSubSource(nextSrc);
     setDoc(parsed);
     setSelectedCueId((prev) =>
       parsed.cues.some((c) => c.id === prev)
@@ -157,10 +180,10 @@ export default function App() {
     );
   }, []);
 
-  const commitDocUpdate = useCallback((nextDoc: KsubDocument) => {
+  const commitDocUpdate = useCallback((nextDoc: CssSubDocument) => {
     setDoc(nextDoc);
-    const serialized = serializeKsubDocument(nextDoc);
-    setKsubSource(serialized);
+    const serialized = serializeCssSubDocument(nextDoc);
+    setCssSubSource(serialized);
   }, []);
 
   const handleUpdateCue = useCallback(
@@ -242,22 +265,23 @@ export default function App() {
   );
 
   const handleResetDefault = useCallback(() => {
-    handleChangeKsubSource(DEFAULT_KSUB_SOURCE);
+    handleChangeCssSubSource(DEFAULT_CSSSUB_SOURCE);
     setGlyphFragSrc(GLYPH_FRAG_SRC);
-    localStorage.removeItem(STORAGE_KSUB_KEY);
+    localStorage.removeItem(STORAGE_CSSSUB_KEY);
+    localStorage.removeItem('cssub.ksubSource.v1');
     localStorage.removeItem(STORAGE_SHADER_KEY);
-    showToast('Restored default .ksub project and shaders');
-  }, [handleChangeKsubSource, showToast]);
+    showToast('Restored default .csssub project and shaders');
+  }, [handleChangeCssSubSource, showToast]);
 
   const handleSaveLocal = useCallback(() => {
     try {
-      localStorage.setItem(STORAGE_KSUB_KEY, ksubSource);
+      localStorage.setItem(STORAGE_CSSSUB_KEY, cssSubSource);
       localStorage.setItem(STORAGE_SHADER_KEY, glyphFragSrc);
       showToast('Project and GLSL shaders saved locally');
     } catch {
       showToast('Unable to access browser local storage');
     }
-  }, [ksubSource, glyphFragSrc, showToast]);
+  }, [cssSubSource, glyphFragSrc, showToast]);
 
   // Global Hotkey Dispatcher (mirrors SDL3 SeekbarEditor)
   useEffect(() => {
@@ -321,7 +345,7 @@ export default function App() {
 
       if (e.key === ' ') {
         e.preventDefault();
-        setIsPlaying((p) => !p);
+        handleTogglePlay();
       } else if (e.key === 'ArrowLeft') {
         e.preventDefault();
         setCurrentTimeMs((t) => Math.max(0, t - (e.shiftKey ? 1000 : 100)));
@@ -378,6 +402,7 @@ export default function App() {
     handleAddCue,
     handleDuplicateCue,
     handleSaveLocal,
+    handleTogglePlay,
     handleUpdateCue,
     selectedCueId,
   ]);
@@ -397,7 +422,7 @@ export default function App() {
       isPlaying={isPlaying}
       selectedCueId={selectedCueId}
       onSeek={setCurrentTimeMs}
-      onTogglePlay={() => setIsPlaying((p) => !p)}
+      onTogglePlay={handleTogglePlay}
       onSelectCue={setSelectedCueId}
       onDeselectCue={handleDeselectCue}
       pattern={pattern}
@@ -446,7 +471,7 @@ export default function App() {
               <circle cx="15" cy="5" r="4.5" fill="#1D4ED8" />
               <polygon points="0,20 10,10 20,20" fill="#D97706" />
             </svg>
-            <span>KlangSub</span>
+            <span>csSub</span>
           </button>
 
           {/* Zone 2: 4 single-line view navigation links */}
@@ -485,8 +510,8 @@ export default function App() {
             <button
               type="button"
               onClick={async () => {
-                await downloadCppSourceZip(ksubSource, glyphFragSrc, shaderParams);
-                showToast('Downloaded KlangSub-SDL3-Windows.zip');
+                await downloadCppSourceZip(cssSubSource, glyphFragSrc, shaderParams);
+                showToast('Downloaded csSub-SDL3-Windows.zip');
               }}
               className="flex items-center gap-2 bg-[#D9381E] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#B82D16] whitespace-nowrap shrink-0"
             >
@@ -535,7 +560,7 @@ export default function App() {
                 cues={doc.cues}
                 selectedCueId={selectedCueId}
                 onSeek={setCurrentTimeMs}
-                onTogglePlay={() => setIsPlaying((p) => !p)}
+                onTogglePlay={handleTogglePlay}
                 onToggleLoop={() => setLoopEnabled((l) => !l)}
                 onPlaybackRateChange={setPlaybackRate}
                 onSelectCue={setSelectedCueId}
@@ -547,7 +572,7 @@ export default function App() {
             <div className="lg:col-span-5">
               <DialogLinesEditor
                 doc={doc}
-                ksubSource={ksubSource}
+                cssSubSource={cssSubSource}
                 selectedCueId={selectedCueId}
                 currentTimeMs={currentTimeMs}
                 diagnostics={doc.diagnostics}
@@ -558,7 +583,7 @@ export default function App() {
                 onAddCue={handleAddCue}
                 onDuplicateCue={handleDuplicateCue}
                 onDeleteCue={handleDeleteCue}
-                onChangeKsubSource={handleChangeKsubSource}
+                onChangeCssSubSource={handleChangeCssSubSource}
                 onResetDefault={handleResetDefault}
               />
             </div>
@@ -577,7 +602,7 @@ export default function App() {
             onChangeUniforms={setShaderParams}
             previewSlot={viewportElement}
             isPlaying={isPlaying}
-            onTogglePlay={() => setIsPlaying((p) => !p)}
+            onTogglePlay={handleTogglePlay}
             currentTimeMs={currentTimeMs}
             durationMs={durationMs}
             onSeek={setCurrentTimeMs}
@@ -586,7 +611,7 @@ export default function App() {
 
         {activeView === 'source' && (
           <DesktopSourceView
-            ksubSource={ksubSource}
+            cssSubSource={cssSubSource}
             glyphFragSrc={glyphFragSrc}
             shaderParams={shaderParams}
           />

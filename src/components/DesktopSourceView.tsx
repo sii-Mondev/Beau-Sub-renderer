@@ -8,19 +8,19 @@ import {
 import type { ShaderUniformParams } from '../types/subtitle';
 
 interface DesktopSourceViewProps {
-  ksubSource: string;
+  cssSubSource: string;
   glyphFragSrc: string;
   shaderParams: ShaderUniformParams;
 }
 
 export const DesktopSourceView: React.FC<DesktopSourceViewProps> = ({
-  ksubSource,
+  cssSubSource,
   glyphFragSrc,
   shaderParams,
 }) => {
   const files = useMemo(
-    () => generateCppSourceFiles(ksubSource, glyphFragSrc, shaderParams),
-    [ksubSource, glyphFragSrc, shaderParams]
+    () => generateCppSourceFiles(cssSubSource, glyphFragSrc, shaderParams),
+    [cssSubSource, glyphFragSrc, shaderParams]
   );
   const [selectedPath, setSelectedPath] = useState(files[0].path);
   const [query, setQuery] = useState('');
@@ -61,12 +61,12 @@ export const DesktopSourceView: React.FC<DesktopSourceViewProps> = ({
         <button
           type="button"
           onClick={() =>
-            downloadCppSourceZip(ksubSource, glyphFragSrc, shaderParams)
+            downloadCppSourceZip(cssSubSource, glyphFragSrc, shaderParams)
           }
           className="flex items-center gap-2 bg-[#D9381E] px-5 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-[#B82D16] whitespace-nowrap shrink-0"
         >
           <Download className="h-4 w-4" />
-          <span>Download KlangSub-SDL3-Windows.zip</span>
+          <span>Download csSub-SDL3-Windows.zip</span>
         </button>
       </div>
 

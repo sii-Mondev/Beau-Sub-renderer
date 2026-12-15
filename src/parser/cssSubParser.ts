@@ -1,7 +1,7 @@
 import type {
+  CssSubDocument,
   EffectId,
   KaraokeSyllable,
-  KsubDocument,
   ParseDiagnostic,
   StyleRule,
   SubtitleCue,
@@ -26,7 +26,7 @@ export const DEFAULT_BASE_STYLE: StyleRule = {
   bottomMargin: 112,
 };
 
-export const DEFAULT_KSUB_SOURCE = `/* KlangSub CSS-like Subtitle & Karaoke Format (.ksub) */
+export const DEFAULT_CSSSUB_SOURCE = `/* csSub CSS-like Subtitle & Karaoke Format (.csssub) */
 
 @style base {
   font-family: DejaVuSans-Bold;
@@ -184,7 +184,7 @@ const VALID_EFFECTS = new Set<EffectId>([
   'bauhaus-slide',
 ]);
 
-export function parseKsubSource(source: string): KsubDocument {
+export function parseCssSubSource(source: string): CssSubDocument {
   const diagnostics: ParseDiagnostic[] = [];
   const styles: Record<string, StyleRule> = {
     base: { ...DEFAULT_BASE_STYLE },
@@ -430,8 +430,8 @@ function applyStyleProp(
   }
 }
 
-export function serializeKsubDocument(doc: KsubDocument): string {
-  const lines: string[] = ['/* KlangSub CSS-like Subtitle & Karaoke Format (.ksub) */', ''];
+export function serializeCssSubDocument(doc: CssSubDocument): string {
+  const lines: string[] = ['/* csSub CSS-like Subtitle & Karaoke Format (.csssub) */', ''];
   const base = doc.styles.base ?? DEFAULT_BASE_STYLE;
 
   const styleKeys = ['base', ...Object.keys(doc.styles).filter((k) => k !== 'base')];

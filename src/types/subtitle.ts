@@ -57,7 +57,7 @@ export interface ParseDiagnostic {
   severity: 'error' | 'warning';
 }
 
-export interface KsubDocument {
+export interface CssSubDocument {
   styles: Record<string, StyleRule>;
   cues: SubtitleCue[];
   diagnostics: ParseDiagnostic[];

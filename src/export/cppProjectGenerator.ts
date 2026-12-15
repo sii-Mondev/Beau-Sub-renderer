@@ -8,7 +8,7 @@ import type { ShaderUniformParams } from '../types/subtitle';
 
 export interface CppSourceFile {
   path: string;
-  language: 'cmake' | 'json' | 'cpp' | 'glsl' | 'markdown' | 'ksub';
+  language: 'cmake' | 'json' | 'cpp' | 'glsl' | 'markdown' | 'csssub';
   summary: string;
   content: string;
 }
@@ -32,7 +32,7 @@ function fmtFloat(val: number): string {
 }
 
 export function generateCppSourceFiles(
-  activeKsubSource: string,
+  activeCssSubSource: string,
   activeGlyphFragSrc: string,
   uniformParams: ShaderUniformParams = DEFAULT_UNIFORMS
 ): CppSourceFile[] {
@@ -42,7 +42,7 @@ export function generateCppSourceFiles(
       language: 'cmake',
       summary: 'CMake 3.24+ build configuration targeting Windows MSVC SDL3 + OpenGL ES 3.0 and Emscripten WASM.',
       content: `cmake_minimum_required(VERSION 3.24)
-project(KlangSub VERSION 1.0.0 LANGUAGES CXX)
+project(csSub VERSION 1.0.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -64,7 +64,7 @@ if(NOT fribidi_FOUND)
   find_library(FRIBIDI_LIBRARY NAMES fribidi libfribidi)
 endif()
 
-add_executable(klangsub
+add_executable(cssub
   src/main.cpp
   src/parser/CssSubParser.cpp
   src/text/TextPipeline.cpp
@@ -73,39 +73,39 @@ add_executable(klangsub
   src/ui/SeekbarEditor.cpp
 )
 
-target_include_directories(klangsub PRIVATE
+target_include_directories(cssub PRIVATE
   \${CMAKE_CURRENT_SOURCE_DIR}/src
   \${FREETYPE_INCLUDE_DIRS}
 )
 
 if(FRIBIDI_INCLUDE_DIR)
-  target_include_directories(klangsub PRIVATE \${FRIBIDI_INCLUDE_DIR})
+  target_include_directories(cssub PRIVATE \${FRIBIDI_INCLUDE_DIR})
 endif()
 
-target_link_libraries(klangsub PRIVATE
+target_link_libraries(cssub PRIVATE
   SDL3::SDL3
   Freetype::Freetype
   harfbuzz::harfbuzz
 )
 
 if(TARGET fribidi::fribidi)
-  target_link_libraries(klangsub PRIVATE fribidi::fribidi)
+  target_link_libraries(cssub PRIVATE fribidi::fribidi)
 elseif(FRIBIDI_LIBRARY)
-  target_link_libraries(klangsub PRIVATE \${FRIBIDI_LIBRARY})
+  target_link_libraries(cssub PRIVATE \${FRIBIDI_LIBRARY})
 endif()
 
 if(WIN32)
-  target_compile_definitions(klangsub PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+  target_compile_definitions(cssub PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
   # Angle / WGL_EXT_create_context_es_profile OpenGL ES 3.0 support via SDL3
-  target_link_libraries(klangsub PRIVATE opengl32)
+  target_link_libraries(cssub PRIVATE opengl32)
 endif()
 
-# Copy shared GLSL ES 3.00 shaders, fonts, and sample .ksub beside binary
-add_custom_command(TARGET klangsub POST_BUILD
+# Copy shared GLSL ES 3.00 shaders, fonts, and sample .csssub beside binary
+add_custom_command(TARGET cssub POST_BUILD
   COMMAND \${CMAKE_COMMAND} -E copy_directory
-    \${CMAKE_CURRENT_SOURCE_DIR}/shaders $<TARGET_FILE_DIR:klangsub>/shaders
+    \${CMAKE_CURRENT_SOURCE_DIR}/shaders $<TARGET_FILE_DIR:cssub>/shaders
   COMMAND \${CMAKE_COMMAND} -E copy_directory
-    \${CMAKE_CURRENT_SOURCE_DIR}/assets $<TARGET_FILE_DIR:klangsub>/assets
+    \${CMAKE_CURRENT_SOURCE_DIR}/assets $<TARGET_FILE_DIR:cssub>/assets
 )
 `,
     },
@@ -117,7 +117,7 @@ add_custom_command(TARGET klangsub POST_BUILD
         {
           $schema:
             'https://raw.githubusercontent.com/microsoft/vcpkg-tool/main/docs/vcpkg.schema.json',
-          name: 'klangsub',
+          name: 'cssub',
           version: '1.0.0',
           description:
             'Custom SDL3 OpenGL ES 3.0 subtitle and karaoke shader renderer with FriBidi, HarfBuzz, and FreeType.',
@@ -169,14 +169,14 @@ add_custom_command(TARGET klangsub POST_BUILD
       path: 'README.md',
       language: 'markdown',
       summary: 'Build instructions for Windows 11/10 MSVC with vcpkg and Emscripten WebAssembly.',
-      content: `# KlangSub Desktop (SDL3 + OpenGL ES 3.0)
+      content: `# csSub Desktop (SDL3 + OpenGL ES 3.0)
 
 Native C++20 custom subtitle & karaoke shader renderer synchronized with your WebGL2 studio session:
 - **SDL3** windowing, input hotkeys, and **OpenGL ES 3.0** context
 - **FriBidi** for Unicode Bidirectional (BiDi) visual reordering & cluster preservation
 - **HarfBuzz** for OpenType shaping across bundled fonts (\`DejaVuSans-Bold\`, \`DejaVuSans\`, \`DejaVuSerif-Bold\`, \`JetBrainsMono-Bold\`)
 - **FreeType** for glyph rasterization + 8px Euclidean SDF & coverage atlas packing
-- **GLSL ES 3.00** shaders identical to the KlangSub WebGL2 preview, including live Shader Lab uniform presets
+- **GLSL ES 3.00** shaders identical to the csSub WebGL2 preview, including live Shader Lab uniform presets
 
 ## Windows MSVC Build (CMake + vcpkg)
 
@@ -185,8 +185,10 @@ Native C++20 custom subtitle & karaoke shader renderer synchronized with your We
 \`\`\`powershell
 cmake --preset windows-x64-vcpkg
 cmake --build --preset windows-x64-vcpkg
-.\\build\\windows-x64\\klangsub.exe assets\\demo.ksub
+.\\build\\windows-x64\\cssub.exe assets\\demo.csssub
 \`\`\`
+
+Pass \`--no-backdrop\` to disable Pass 1 \`RenderTestBackdrop()\` and composite transparent subtitles over an external video pass.
 
 ## Hotkeys inside Desktop Window
 - \`Space\`: Play / Pause timeline
@@ -197,8 +199,9 @@ cmake --build --preset windows-x64-vcpkg
 - \`Ctrl + Enter\`: Insert new subtitle cue at playhead
 - \`Ctrl + D\`: Duplicate selected dialog line
 - \`Ctrl + R\`: Hot-reload GLSL ES 3.00 shaders from \`shaders/\`
-- \`Ctrl + S\`: Save edited \`.ksub\` script to disk
+- \`Ctrl + S\`: Save edited \`.csssub\` script to disk
 - \`B\`: Cycle procedural GLSL test pattern backdrop
+- \`T\`: Toggle \`RenderTestBackdrop()\` debug scene on/off
 - \`L\`: Toggle timeline loop
 - \`1\` / \`2\` / \`3\`: Set playback speed (\`0.5x\` / \`1.0x\` / \`1.5x\`)
 - \`Escape\`: Deselect active cue (empty backdrop clicks also deselect)
@@ -207,7 +210,7 @@ cmake --build --preset windows-x64-vcpkg
     {
       path: 'src/main.cpp',
       language: 'cpp',
-      summary: 'SDL3 entry point creating an OpenGL ES 3.0 context, loading fonts/.ksub, and syncing Shader Lab uniforms.',
+      summary: 'SDL3 entry point creating an OpenGL ES 3.0 context, loading fonts/.csssub, and gating RenderTestBackdrop().',
       content: `#include <SDL3/SDL.h>
 #include <SDL3/SDL_opengles2.h>
 #include <iostream>
@@ -231,7 +234,7 @@ int main(int argc, char* argv[]) {
   SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
 
   SDL_Window* window = SDL_CreateWindow(
-    "KlangSub — SDL3 OpenGL ES 3.0 Subtitle Studio",
+    "csSub — SDL3 OpenGL ES 3.0 Subtitle Studio",
     1600, 960,
     SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY
   );
@@ -250,8 +253,17 @@ int main(int argc, char* argv[]) {
   }
   SDL_GL_SetSwapInterval(1);
 
-  std::string ksubPath = (argc > 1) ? argv[1] : "assets/demo.ksub";
-  KsubDocument doc = CssSubParser::LoadFromFile(ksubPath);
+  std::string cssSubPath = "assets/demo.csssub";
+  bool debugTestBackdrop = true;
+  for (int i = 1; i < argc; ++i) {
+    std::string arg = argv[i];
+    if (arg == "--no-backdrop") {
+      debugTestBackdrop = false;
+    } else {
+      cssSubPath = arg;
+    }
+  }
+  CssSubDocument doc = CssSubParser::LoadFromFile(cssSubPath);
 
   TextPipeline textPipeline;
   if (!textPipeline.Init("assets/fonts", "DejaVuSans-Bold")) {
@@ -265,6 +277,7 @@ int main(int argc, char* argv[]) {
     std::cerr << "Failed to initialize OpenGL ES 3.0 shaders.\\n";
     return 1;
   }
+  renderer.SetDebugTestBackdrop(debugTestBackdrop);
 
   // Exported live GLSL ES 3.00 uniform tuning from Shader Lab
   ShaderUniformParams uniforms{};
@@ -273,7 +286,7 @@ int main(int argc, char* argv[]) {
   uniforms.chromaOffset = ${fmtFloat(uniformParams.chromaOffset)};
   uniforms.waveAmp = ${fmtFloat(uniformParams.waveAmp)};
 
-  SeekbarEditor editor(doc, ksubPath);
+  SeekbarEditor editor(doc, cssSubPath);
   bool running = true;
   Uint64 lastTick = SDL_GetTicks();
 
@@ -630,7 +643,7 @@ const AtlasGlyph* TextPipeline::GetOrRasterizeGlyph(
     {
       path: 'src/parser/CssSubParser.hpp',
       language: 'cpp',
-      summary: 'CSS-like .ksub subtitle AST definitions and parser interface synced with web studio.',
+      summary: 'CSS-like .csssub subtitle AST definitions and parser interface synced with web studio.',
       content: `#pragma once
 #include <string>
 #include <unordered_map>
@@ -669,7 +682,7 @@ struct SubtitleCue {
   std::vector<KaraokeSyllable> syllables;
 };
 
-struct KsubDocument {
+struct CssSubDocument {
   std::unordered_map<std::string, StyleRule> styles;
   std::vector<std::string> styleOrder;
   std::vector<SubtitleCue> cues;
@@ -677,9 +690,9 @@ struct KsubDocument {
 
 class CssSubParser {
 public:
-  static KsubDocument LoadFromFile(const std::string& path);
-  static KsubDocument Parse(const std::string& source);
-  static bool SaveToFile(const std::string& path, const KsubDocument& doc);
+  static CssSubDocument LoadFromFile(const std::string& path);
+  static CssSubDocument Parse(const std::string& source);
+  static bool SaveToFile(const std::string& path, const CssSubDocument& doc);
   static std::vector<KaraokeSyllable> ParseKaraokeText(const std::string& rawText, int totalDurationMs);
   static std::string SerializeKaraokeSyllables(const std::vector<KaraokeSyllable>& syllables);
   static std::string FormatTimestampMs(int ms);
@@ -689,7 +702,7 @@ public:
     {
       path: 'src/parser/CssSubParser.cpp',
       language: 'cpp',
-      summary: 'Parses comments, all @style CSS properties, @cue MM:SS.mmm ranges, and serializes full .ksub documents.',
+      summary: 'Parses comments, all @style CSS properties, @cue MM:SS.mmm ranges, and serializes full .csssub documents.',
       content: `#include "parser/CssSubParser.hpp"
 #include <algorithm>
 #include <cctype>
@@ -797,7 +810,7 @@ std::string CssSubParser::SerializeKaraokeSyllables(const std::vector<KaraokeSyl
   return oss.str();
 }
 
-KsubDocument CssSubParser::LoadFromFile(const std::string& path) {
+CssSubDocument CssSubParser::LoadFromFile(const std::string& path) {
   std::ifstream in(path);
   if (!in) return {};
   std::stringstream buf;
@@ -805,8 +818,8 @@ KsubDocument CssSubParser::LoadFromFile(const std::string& path) {
   return Parse(buf.str());
 }
 
-KsubDocument CssSubParser::Parse(const std::string& source) {
-  KsubDocument doc;
+CssSubDocument CssSubParser::Parse(const std::string& source) {
+  CssSubDocument doc;
   doc.styles["base"] = StyleRule{};
   doc.styleOrder.push_back("base");
 
@@ -903,11 +916,11 @@ KsubDocument CssSubParser::Parse(const std::string& source) {
   return doc;
 }
 
-bool CssSubParser::SaveToFile(const std::string& path, const KsubDocument& doc) {
+bool CssSubParser::SaveToFile(const std::string& path, const CssSubDocument& doc) {
   std::ofstream out(path);
   if (!out) return false;
 
-  out << "/* KlangSub CSS-like Subtitle & Karaoke Format (.ksub) */\\n\\n";
+  out << "/* csSub CSS-like Subtitle & Karaoke Format (.csssub) */\\n\\n";
   const auto baseIt = doc.styles.find("base");
   const StyleRule base = (baseIt != doc.styles.end()) ? baseIt->second : StyleRule{};
 
@@ -1065,14 +1078,18 @@ public:
   bool Init(const std::string& bVert, const std::string& bFrag,
             const std::string& gVert, const std::string& gFrag);
   bool ReloadShaders();
+  void SetDebugTestBackdrop(bool enabled) { debugTestBackdrop_ = enabled; }
+  bool DebugTestBackdrop() const { return debugTestBackdrop_; }
+  void RenderTestBackdrop(int width, int height, double timeMs, int pattern);
   void RenderFrame(int width, int height, double timeMs, int pattern,
-                   const KsubDocument& doc, TextPipeline& pipeline,
+                   const CssSubDocument& doc, TextPipeline& pipeline,
                    const ShaderUniformParams& uniforms);
   void Shutdown();
 
 private:
   static constexpr size_t kMaxInstances = 2048;
 
+  bool debugTestBackdrop_ = true;
   ShaderProgram backdropProg_;
   ShaderProgram glyphProg_;
   std::string bVert_, bFrag_, gVert_, gFrag_;
@@ -1253,19 +1270,29 @@ bool SubtitleRenderer::ReloadShaders() {
          glyphProg_.LoadFromFiles(gVert_, gFrag_);
 }
 
-void SubtitleRenderer::RenderFrame(int width, int height, double timeMs, int pattern,
-                                   const KsubDocument& doc, TextPipeline& pipeline,
-                                   const ShaderUniformParams& uniforms) {
-  glViewport(0, 0, width, height);
-  glDisable(GL_DEPTH_TEST);
-  glDisable(GL_BLEND);
-
+void SubtitleRenderer::RenderTestBackdrop(int width, int height, double timeMs, int pattern) {
   backdropProg_.Use();
   glBindVertexArray(emptyVao_);
   glUniform2f(glGetUniformLocation(backdropProg_.Id(), "u_resolution"), (float)width, (float)height);
   glUniform1f(glGetUniformLocation(backdropProg_.Id(), "u_time"), (float)(timeMs / 1000.0));
   glUniform1i(glGetUniformLocation(backdropProg_.Id(), "u_pattern"), pattern);
   glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+}
+
+void SubtitleRenderer::RenderFrame(int width, int height, double timeMs, int pattern,
+                                   const CssSubDocument& doc, TextPipeline& pipeline,
+                                   const ShaderUniformParams& uniforms) {
+  glViewport(0, 0, width, height);
+  glDisable(GL_DEPTH_TEST);
+  glDisable(GL_BLEND);
+
+  // Optional Pass 1: Procedural Test Backdrop (disable when compositing over decoded video)
+  if (debugTestBackdrop_) {
+    RenderTestBackdrop(width, height, timeMs, pattern);
+  } else {
+    glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+  }
 
   glEnable(GL_BLEND);
   glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
@@ -1391,7 +1418,7 @@ void SubtitleRenderer::Shutdown() {
 
 class SeekbarEditor {
 public:
-  SeekbarEditor(KsubDocument& doc, std::string filePath);
+  SeekbarEditor(CssSubDocument& doc, std::string filePath);
   void HandleEvent(const SDL_Event& ev, SubtitleRenderer& renderer);
   void Update(double dtSec);
   void RenderOverlayHud(int width, int height);
@@ -1405,12 +1432,12 @@ private:
   void AddCueAtPlayhead();
   void DuplicateSelectedCue();
 
-  KsubDocument& doc_;
+  CssSubDocument& doc_;
   std::string filePath_;
   double currentTimeMs_ = 650.0;
   double durationMs_ = 21000.0;
   bool playing_ = true;
-  bool loopEnabled_ = true;
+  bool loopEnabled_ = false;
   double playbackRate_ = 1.0;
   int selectedCue_ = 0; // -1 when deselected
   int pattern_ = 0;
@@ -1429,7 +1456,7 @@ private:
 #include <algorithm>
 #include <utility>
 
-SeekbarEditor::SeekbarEditor(KsubDocument& doc, std::string filePath)
+SeekbarEditor::SeekbarEditor(CssSubDocument& doc, std::string filePath)
   : doc_(doc), filePath_(std::move(filePath)) {
   if (doc_.cues.empty()) selectedCue_ = -1;
   RecomputeDuration();
@@ -1547,6 +1574,9 @@ void SeekbarEditor::HandleEvent(const SDL_Event& ev, SubtitleRenderer& renderer)
       selectedCue_ = -1;
       break;
     case SDLK_SPACE:
+      if (!playing_ && currentTimeMs_ >= durationMs_ - 10.0) {
+        currentTimeMs_ = 0.0;
+      }
       playing_ = !playing_;
       break;
     case SDLK_LEFT:
@@ -1611,6 +1641,9 @@ void SeekbarEditor::HandleEvent(const SDL_Event& ev, SubtitleRenderer& renderer)
       break;
     case SDLK_B:
       pattern_ = (pattern_ + 1) % 4;
+      break;
+    case SDLK_T:
+      renderer.SetDebugTestBackdrop(!renderer.DebugTestBackdrop());
       break;
     case SDLK_L:
       loopEnabled_ = !loopEnabled_;
@@ -1741,22 +1774,22 @@ void SeekbarEditor::RenderOverlayHud(int width, int height) {
       content: activeGlyphFragSrc,
     },
     {
-      path: 'assets/demo.ksub',
-      language: 'ksub',
-      summary: 'Current CSS-like subtitle script from your active KlangSub studio session.',
-      content: activeKsubSource,
+      path: 'assets/demo.csssub',
+      language: 'csssub',
+      summary: 'Current CSS-like subtitle script from your active csSub studio session.',
+      content: activeCssSubSource,
     },
   ];
 }
 
 export async function downloadCppSourceZip(
-  activeKsubSource: string,
+  activeCssSubSource: string,
   activeGlyphFragSrc: string,
   uniformParams: ShaderUniformParams = DEFAULT_UNIFORMS
 ): Promise<void> {
   const zip = new JSZip();
   const files = generateCppSourceFiles(
-    activeKsubSource,
+    activeCssSubSource,
     activeGlyphFragSrc,
     uniformParams
   );
@@ -1783,7 +1816,7 @@ export async function downloadCppSourceZip(
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = 'KlangSub-SDL3-Windows.zip';
+  a.download = 'csSub-SDL3-Windows.zip';
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);

@@ -60,7 +60,7 @@ export class WebGLSubtitleRenderer {
 
   constructor(canvas: HTMLCanvasElement) {
     const gl = canvas.getContext('webgl2', {
-      alpha: false,
+      alpha: true,
       antialias: true,
       premultipliedAlpha: true,
     });
@@ -184,6 +184,25 @@ export class WebGLSubtitleRenderer {
     return { program: prog };
   }
 
+  public renderTestBackdrop(
+    width: number,
+    height: number,
+    timeMs: number,
+    pattern: BackdropPattern
+  ): void {
+    const gl = this.gl;
+    if (!this.backdropProg) return;
+    gl.useProgram(this.backdropProg);
+    gl.bindVertexArray(this.emptyVao);
+    gl.uniform2f(gl.getUniformLocation(this.backdropProg, 'u_resolution'), width, height);
+    gl.uniform1f(gl.getUniformLocation(this.backdropProg, 'u_time'), timeMs / 1000);
+    gl.uniform1i(
+      gl.getUniformLocation(this.backdropProg, 'u_pattern'),
+      PATTERN_INDEX[pattern] ?? 0
+    );
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  }
+
   public renderFrame(
     width: number,
     height: number,
@@ -192,7 +211,8 @@ export class WebGLSubtitleRenderer {
     activeCues: SubtitleCue[],
     styles: Record<string, StyleRule>,
     pipeline: WasmTextPipeline,
-    uniformParams: ShaderUniformParams
+    uniformParams: ShaderUniformParams,
+    debugTestBackdrop = true
   ): { renderedGlyphs: number } {
     const gl = this.gl;
     if (gl.canvas.width !== width || gl.canvas.height !== height) {
@@ -204,17 +224,12 @@ export class WebGLSubtitleRenderer {
     gl.disable(gl.DEPTH_TEST);
     gl.disable(gl.BLEND);
 
-    // Pass 1: Procedural Backdrop Shader
-    if (this.backdropProg) {
-      gl.useProgram(this.backdropProg);
-      gl.bindVertexArray(this.emptyVao);
-      gl.uniform2f(gl.getUniformLocation(this.backdropProg, 'u_resolution'), width, height);
-      gl.uniform1f(gl.getUniformLocation(this.backdropProg, 'u_time'), timeMs / 1000);
-      gl.uniform1i(
-        gl.getUniformLocation(this.backdropProg, 'u_pattern'),
-        PATTERN_INDEX[pattern] ?? 0
-      );
-      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    // Optional Pass 1: Procedural Test Backdrop (disabled when compositing over decoded video)
+    if (debugTestBackdrop) {
+      this.renderTestBackdrop(width, height, timeMs, pattern);
+    } else {
+      gl.clearColor(0, 0, 0, 0);
+      gl.clear(gl.COLOR_BUFFER_BIT);
     }
 
     const glyphProg = this.glyphProg;
