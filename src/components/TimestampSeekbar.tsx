@@ -8,7 +8,7 @@ import {
   SkipForward,
   X,
 } from 'lucide-react';
-import { formatTimestampMs } from '../parser/cssSubParser';
+import { formatTimestampMs } from '../parser/csSubParser';
 import type { KaraokeSyllable, SubtitleCue, SvgCue } from '../types/subtitle';
 
 interface TimestampSeekbarProps {

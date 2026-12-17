@@ -25,7 +25,7 @@ import {
   parseTimestampMs,
   resolveCueLayer,
   resolveSvgLayer,
-} from '../parser/cssSubParser';
+} from '../parser/csSubParser';
 import type {
   AudioBandLevels,
   AudioSourceMode,
@@ -41,7 +41,7 @@ import type {
 
 interface DialogLinesEditorProps {
   doc: CssSubDocument;
-  cssSubSource: string;
+  csSubSource: string;
   selectedCueId: string | null;
   currentTimeMs: number;
   diagnostics: ParseDiagnostic[];
@@ -57,7 +57,7 @@ interface DialogLinesEditorProps {
   onDuplicateSvgCue: (id: string) => void;
   onDeleteSvgCue: (id: string) => void;
   onUpdateStyleRule: (selector: string, patch: Partial<StyleRule>) => void;
-  onChangeCssSubSource: (src: string) => void;
+  onChangeCsSubSource: (src: string) => void;
   onResetDefault: () => void;
   audioMode: AudioSourceMode;
   audioBands: AudioBandLevels;
@@ -76,7 +76,7 @@ interface DialogLinesEditorProps {
 
 export const DialogLinesEditor: React.FC<DialogLinesEditorProps> = ({
   doc,
-  cssSubSource,
+  csSubSource,
   selectedCueId,
   currentTimeMs,
   diagnostics,
@@ -92,7 +92,7 @@ export const DialogLinesEditor: React.FC<DialogLinesEditorProps> = ({
   onDuplicateSvgCue,
   onDeleteSvgCue,
   onUpdateStyleRule,
-  onChangeCssSubSource,
+  onChangeCsSubSource,
   onResetDefault,
   audioMode,
   audioBands,
@@ -205,7 +205,7 @@ export const DialogLinesEditor: React.FC<DialogLinesEditorProps> = ({
                 : 'text-[#57534E] hover:text-[#141413]'
             }`}
           >
-            Source (.csssub)
+            Source (.cssub)
           </button>
           <button
             type="button"
@@ -948,11 +948,11 @@ export const DialogLinesEditor: React.FC<DialogLinesEditorProps> = ({
       ) : tab === 'code' ? (
         <div className="flex flex-1 flex-col">
           <textarea
-            value={cssSubSource}
-            onChange={(e) => onChangeCssSubSource(e.target.value)}
+            value={csSubSource}
+            onChange={(e) => onChangeCsSubSource(e.target.value)}
             spellCheck={false}
             className="h-[520px] w-full flex-1 resize-none bg-[#141413] p-4 font-mono text-xs leading-relaxed text-[#F4F2ED] focus:outline-none"
-            aria-label="HTML/CSS .csssub subtitle source editor"
+            aria-label="HTML/CSS .cssub subtitle source editor"
           />
         </div>
       ) : (

@@ -55,12 +55,12 @@ export const DSL_HELPER_SNIPPETS: Array<{
 
 export const GRAMMAR_PRESETS: GrammarPreset[] = [
   {
-    id: 'csssub-full',
+    id: 'cssub-full',
     name: 'csSub HTML/CSS Rules (Preloaded)',
     description:
       'Complete Tree-sitter grammar.js for <doctype csSub>, explicit <body>/<span>/<svg>/<styles> tags, layer/z-index ordering, CSS SVG shapes, and svg-rotate/svg-swing.',
     grammarJs: `module.exports = grammar({
-  name: 'csssub',
+  name: 'cssub',
 
   extras: $ => [
     /\\s+/,
@@ -422,7 +422,7 @@ Unclosed SVG Tag Expects Error
     description:
       'Prototype grammar extending <styles> with @audio-band or KissFFT modulation declarations before adding to C++/GLSL.',
     grammarJs: `module.exports = grammar({
-  name: 'csssub_audio_draft',
+  name: 'cssub_audio_draft',
 
   extras: $ => [/\\s+/, $.comment],
 

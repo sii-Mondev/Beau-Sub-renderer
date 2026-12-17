@@ -31,7 +31,9 @@ export const DEFAULT_BODY_STYLE: StyleRule = {
 // Alias kept for external callers expecting default style constant
 export const DEFAULT_BASE_STYLE = DEFAULT_BODY_STYLE;
 
-export const DEFAULT_CSSSUB_SOURCE = `/* csSub HTML-like Subtitle & Karaoke Format (.csssub) */
+export const MAX_TIMELINE_MS = 86_400_000;
+
+export const DEFAULT_CSSUB_SOURCE = `/* csSub HTML-like Subtitle & Karaoke Format (.cssub) */
 <doctype csSub>
 <meta charset=utf-8>
 
@@ -161,34 +163,86 @@ body {
 </styles>
 `;
 
+const NAMED_COLORS: Record<string, string> = {
+  black: '#000000',
+  white: '#FFFFFF',
+  red: '#FF0000',
+  green: '#008000',
+  blue: '#0000FF',
+  yellow: '#FFFF00',
+  cyan: '#00FFFF',
+  magenta: '#FF00FF',
+  orange: '#FFA500',
+  gray: '#808080',
+  grey: '#808080',
+  transparent: '#00000000',
+};
+
+export function clampTimestampMs(ms: number): number {
+  if (!Number.isFinite(ms)) return 0;
+  return Math.max(0, Math.min(MAX_TIMELINE_MS, Math.round(ms)));
+}
+
+export function sanitizeCssColor(
+  raw: string,
+  fallback: string,
+  allowNone = false
+): { color: string; valid: boolean } {
+  const trimmed = stripOuterQuotes(raw).trim();
+  if (!trimmed) return { color: fallback, valid: false };
+  const lower = trimmed.toLowerCase();
+  if (allowNone && lower === 'none') {
+    return { color: 'none', valid: true };
+  }
+  if (NAMED_COLORS[lower]) {
+    return { color: NAMED_COLORS[lower], valid: true };
+  }
+  if (/^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(trimmed)) {
+    return { color: trimmed, valid: true };
+  }
+  return { color: fallback, valid: false };
+}
+
+const STRICT_NUM_RE = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/;
+
 export function parseTimestampMs(raw: string): number | null {
   const s = raw.trim();
   if (!s) return null;
-  const parts = s.split(':');
+  const isNegativePrefix = s.startsWith('-');
+  const unsigned = isNegativePrefix ? s.slice(1).trim() : s;
+  const parts = unsigned.split(':').map((p) => p.trim());
+  if (parts.some((p) => !STRICT_NUM_RE.test(p))) {
+    return null;
+  }
+
+  let totalSec = NaN;
   if (parts.length === 2) {
     const mins = Number(parts[0]);
     const secs = Number(parts[1]);
     if (Number.isFinite(mins) && Number.isFinite(secs)) {
-      return Math.max(0, Math.round((mins * 60 + secs) * 1000));
+      totalSec = mins * 60 + secs;
     }
   } else if (parts.length === 3) {
     const hrs = Number(parts[0]);
     const mins = Number(parts[1]);
     const secs = Number(parts[2]);
     if (Number.isFinite(hrs) && Number.isFinite(mins) && Number.isFinite(secs)) {
-      return Math.max(0, Math.round((hrs * 3600 + mins * 60 + secs) * 1000));
+      totalSec = hrs * 3600 + mins * 60 + secs;
     }
   } else if (parts.length === 1) {
     const secs = Number(parts[0]);
     if (Number.isFinite(secs)) {
-      return Math.max(0, Math.round(secs * 1000));
+      totalSec = secs;
     }
   }
-  return null;
+
+  if (!Number.isFinite(totalSec)) return null;
+  if (isNegativePrefix) totalSec = -totalSec;
+  return clampTimestampMs(totalSec * 1000);
 }
 
 export function formatTimestampMs(ms: number): string {
-  const clamped = Math.max(0, Math.round(ms));
+  const clamped = clampTimestampMs(ms);
   const totalSec = Math.floor(clamped / 1000);
   const remMs = clamped % 1000;
   const mins = Math.floor(totalSec / 60);
@@ -217,7 +271,7 @@ export function buildSyllablesFromCounts(
   const trimmed = plainText.trim();
   if (!trimmed) return [];
 
-  const safeTotalMs = Math.max(100, totalDurationMs);
+  const safeTotalMs = Math.max(100, Number.isFinite(totalDurationMs) ? totalDurationMs : 100);
   const chars = Array.from(trimmed);
   let segments: string[] = [];
 
@@ -229,7 +283,6 @@ export function buildSyllablesFromCounts(
       let chunk = '';
       let nonWs = 0;
 
-      // Consume leading whitespace on the very first chunk if present
       if (segments.length === 0) {
         while (idx < chars.length && /\s/.test(chars[idx])) {
           chunk += chars[idx];
@@ -246,7 +299,6 @@ export function buildSyllablesFromCounts(
         idx++;
       }
 
-      // Attach trailing whitespace toward the previous syllable
       while (idx < chars.length && /\s/.test(chars[idx])) {
         chunk += chars[idx];
         idx++;
@@ -328,7 +380,8 @@ export function resolveCueLayer(
   styles: Record<string, StyleRule>
 ): number {
   const style = styles[cue.selector] ?? styles.body;
-  return style?.layer ?? 1;
+  const val = style?.layer;
+  return val !== undefined && Number.isFinite(val) ? val : 1;
 }
 
 export function resolveSvgLayer(
@@ -339,22 +392,25 @@ export function resolveSvgLayer(
     return svgCue.layer;
   }
   const style = styles[svgCue.selector] ?? styles.body;
-  return style?.layer ?? 2;
+  const val = style?.layer;
+  return val !== undefined && Number.isFinite(val) ? val : 2;
 }
 
 export function evaluateSvgEffect(
   timeMs: number,
   startMs: number,
   endMs: number,
-  effect: EffectId,
+  effect: EffectId | string,
   intensity: number,
   speed: number
 ): { rotationRad: number; alpha: number } {
-  const tSec = timeMs / 1000;
-  const sSec = startMs / 1000;
-  const eSec = endMs / 1000;
+  const tSec = (Number.isFinite(timeMs) ? timeMs : 0) / 1000;
+  const sSec = (Number.isFinite(startMs) ? startMs : 0) / 1000;
+  const eSec = Math.max(sSec + 0.1, (Number.isFinite(endMs) ? endMs : 2500) / 1000);
   const durSec = Math.max(0.1, eSec - sSec);
   const prog = Math.max(0, Math.min(1, (tSec - sSec) / durSec));
+  const safeIntensity = Number.isFinite(intensity) ? Math.max(0, Math.min(3, intensity)) : 1;
+  const safeSpeed = Number.isFinite(speed) ? Math.max(0.1, Math.min(4, speed)) : 1;
 
   const fadeIn = Math.max(0, Math.min(1, (tSec - sSec) / 0.14));
   const fadeOut = Math.max(0, Math.min(1, (eSec - tSec) / 0.14));
@@ -362,70 +418,135 @@ export function evaluateSvgEffect(
 
   let rotationRad = 0;
   if (effect === 'svg-rotate') {
-    rotationRad = prog * Math.PI * 2 * intensity * speed;
+    rotationRad = prog * Math.PI * 2 * safeIntensity * safeSpeed;
   } else if (effect === 'svg-swing') {
-    rotationRad = Math.sin(tSec * 3.4 * speed) * 0.42 * intensity;
+    rotationRad = Math.sin(tSec * 3.4 * safeSpeed) * 0.42 * safeIntensity;
   }
   return { rotationRad, alpha };
 }
 
+export function isValidSvgViewBox(vb: string): boolean {
+  const tokens = vb.trim().split(/[\s,]+/);
+  if (tokens.length !== 4) return false;
+  const nums = tokens.map((t) => Number(t));
+  return (
+    nums.every((n) => Number.isFinite(n)) &&
+    nums[2] > 0 &&
+    nums[3] > 0
+  );
+}
+
+export function isValidSvgPoints(pts: string): boolean {
+  const clean = pts.trim();
+  if (!clean) return false;
+  const tokens = clean.split(/[\s,]+/).filter(Boolean);
+  if (tokens.length < 4 || tokens.length % 2 !== 0) return false;
+  return tokens.every((tok) => STRICT_NUM_RE.test(tok) && Number.isFinite(Number(tok)));
+}
+
+export function isValidSvgPathData(d: string): boolean {
+  const clean = d.trim();
+  if (!clean) return false;
+  // Must start with an SVG Move command and contain only valid path commands & numeric args
+  if (!/^[Mm]/.test(clean)) return false;
+  if (/[^MmLlHhVvCcSsQqTtAaZz0-9eE+\-.,\s]/.test(clean)) return false;
+  const numMatches = clean.match(/[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?/g);
+  return Boolean(numMatches && numMatches.length >= 2);
+}
+
+export function compileFallbackRectSvgMarkup(
+  width = 140,
+  height = 140,
+  fill = '#D9381E',
+  stroke = '#141413',
+  strokeWidth = 4
+): string {
+  const w = Math.max(16, Math.round(Number.isFinite(width) ? width : 140));
+  const h = Math.max(16, Math.round(Number.isFinite(height) ? height : 140));
+  const safeFill = sanitizeCssColor(fill, '#D9381E', true).color;
+  const safeStroke = sanitizeCssColor(stroke, '#141413', true).color;
+  const sw = Math.max(1, Math.min(32, Number.isFinite(strokeWidth) ? strokeWidth : 4));
+  const inset = Math.round(Math.min(w, h) * 0.12);
+  const rw = Math.max(4, w - inset * 2);
+  const rh = Math.max(4, h - inset * 2);
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}"><rect x="${inset}" y="${inset}" width="${rw}" height="${rh}" fill="${safeFill}" stroke="${safeStroke}" stroke-width="${sw}" /></svg>`;
+}
+
 /**
- * Compiles CSS-driven vector style properties into deterministic NanoSVG-compatible SVG XML.
+ * Compiles CSS-driven vector style properties into deterministic NanoSVG-compatible SVG XML,
+ * falling back to a basic <rect> shape whenever path/polygon syntax is invalid.
  */
 export function compileCssRuleToSvgMarkup(style: StyleRule): string | null {
   const shape = style.svgShape;
   if (!shape || shape === 'none') return null;
 
-  const w = Math.max(16, Math.round(style.svgWidth ?? 140));
-  const h = Math.max(16, Math.round(style.svgHeight ?? 140));
-  const vb = style.svgViewBox?.trim() || `0 0 ${w} ${h}`;
-  const fill = style.svgFill?.trim() || '#D9381E';
+  const w = Math.max(16, Math.round(Number.isFinite(style.svgWidth) ? (style.svgWidth as number) : 140));
+  const h = Math.max(16, Math.round(Number.isFinite(style.svgHeight) ? (style.svgHeight as number) : 140));
+  const rawVb = style.svgViewBox?.trim() ?? '';
+  const vb = rawVb && isValidSvgViewBox(rawVb) ? rawVb : `0 0 ${w} ${h}`;
+  const fill = sanitizeCssColor(style.svgFill ?? '#D9381E', '#D9381E', true).color;
   const fillOp =
-    style.svgFillOpacity !== undefined
-      ? ` fill-opacity="${style.svgFillOpacity.toFixed(2)}"`
+    style.svgFillOpacity !== undefined && Number.isFinite(style.svgFillOpacity)
+      ? ` fill-opacity="${Math.max(0, Math.min(1, style.svgFillOpacity)).toFixed(2)}"`
       : '';
-  const stroke = style.svgStroke?.trim() || 'none';
+  const stroke = sanitizeCssColor(style.svgStroke ?? 'none', 'none', true).color;
   const strokeW =
-    style.svgStrokeWidth !== undefined
-      ? ` stroke-width="${style.svgStrokeWidth}"`
+    style.svgStrokeWidth !== undefined && Number.isFinite(style.svgStrokeWidth)
+      ? ` stroke-width="${Math.max(0, Math.min(64, style.svgStrokeWidth))}"`
       : '';
   const strokeOp =
-    style.svgStrokeOpacity !== undefined
-      ? ` stroke-opacity="${style.svgStrokeOpacity.toFixed(2)}"`
+    style.svgStrokeOpacity !== undefined && Number.isFinite(style.svgStrokeOpacity)
+      ? ` stroke-opacity="${Math.max(0, Math.min(1, style.svgStrokeOpacity)).toFixed(2)}"`
       : '';
 
   const paintAttrs = `fill="${fill}"${fillOp} stroke="${stroke}"${strokeW}${strokeOp}`;
-  let inner = '';
-
-  if (shape === 'rect') {
+  const buildFallbackRect = () => {
     const sx = style.svgX ?? Math.round(w * 0.12);
     const sy = style.svgY ?? Math.round(h * 0.12);
     const rw = Math.max(4, w - sx * 2);
     const rh = Math.max(4, h - sy * 2);
     const rxAttr = style.svgRx !== undefined ? ` rx="${style.svgRx}"` : '';
     const ryAttr = style.svgRy !== undefined ? ` ry="${style.svgRy}"` : '';
-    inner = `<rect x="${sx}" y="${sy}" width="${rw}" height="${rh}"${rxAttr}${ryAttr} ${paintAttrs} />`;
+    return `<rect x="${sx}" y="${sy}" width="${rw}" height="${rh}"${rxAttr}${ryAttr} ${paintAttrs} />`;
+  };
+
+  let inner = '';
+
+  if (shape === 'rect') {
+    inner = buildFallbackRect();
   } else if (shape === 'circle') {
     const cx = style.svgCx ?? w * 0.5;
     const cy = style.svgCy ?? h * 0.5;
-    const r = style.svgR ?? Math.min(w, h) * 0.38;
+    const r = Math.max(1, style.svgR ?? Math.min(w, h) * 0.38);
     inner = `<circle cx="${cx}" cy="${cy}" r="${r}" ${paintAttrs} />`;
   } else if (shape === 'ellipse') {
     const cx = style.svgCx ?? w * 0.5;
     const cy = style.svgCy ?? h * 0.5;
-    const rx = style.svgRx ?? w * 0.4;
-    const ry = style.svgRy ?? h * 0.28;
+    const rx = Math.max(1, style.svgRx ?? w * 0.4);
+    const ry = Math.max(1, style.svgRy ?? h * 0.28);
     inner = `<ellipse cx="${cx}" cy="${cy}" rx="${rx}" ry="${ry}" ${paintAttrs} />`;
   } else if (shape === 'polygon') {
-    const pts =
-      style.svgPoints?.trim() ||
-      `${Math.round(w * 0.5)},${Math.round(h * 0.1)} ${Math.round(w * 0.9)},${Math.round(h * 0.86)} ${Math.round(w * 0.1)},${Math.round(h * 0.86)}`;
-    inner = `<polygon points="${pts}" ${paintAttrs} />`;
+    const customPts = style.svgPoints?.trim();
+    if (customPts !== undefined && customPts !== '' && !isValidSvgPoints(customPts)) {
+      inner = buildFallbackRect();
+    } else {
+      const pts =
+        customPts ||
+        `${Math.round(w * 0.5)},${Math.round(h * 0.1)} ${Math.round(w * 0.9)},${Math.round(h * 0.86)} ${Math.round(w * 0.1)},${Math.round(h * 0.86)}`;
+      inner = `<polygon points="${pts}" ${paintAttrs} />`;
+    }
   } else if (shape === 'path') {
-    const d =
-      style.svgPath?.trim() ||
-      `M ${Math.round(w * 0.5)} ${Math.round(h * 0.1)} L ${Math.round(w * 0.9)} ${Math.round(h * 0.88)} L ${Math.round(w * 0.1)} ${Math.round(h * 0.88)} Z`;
-    inner = `<path d="${d}" ${paintAttrs} />`;
+    const customD = style.svgPath?.trim();
+    if (customD !== undefined && customD !== '' && !isValidSvgPathData(customD)) {
+      inner = buildFallbackRect();
+    } else {
+      const d =
+        customD ||
+        `M ${Math.round(w * 0.5)} ${Math.round(h * 0.1)} L ${Math.round(w * 0.9)} ${Math.round(h * 0.88)} L ${Math.round(w * 0.1)} ${Math.round(h * 0.88)} Z`;
+      inner = `<path d="${d}" ${paintAttrs} />`;
+    }
+  } else {
+    inner = buildFallbackRect();
   }
 
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="${vb}">${inner}</svg>`;
@@ -490,20 +611,53 @@ function parseTimeValue(
 ): { startMs: number; endMs: number } {
   const arrowParts = raw.split('->');
   if (arrowParts.length === 2) {
-    const startMs = parseTimestampMs(arrowParts[0]);
-    const endMs = parseTimestampMs(arrowParts[1]);
+    const leftTrim = arrowParts[0].trim();
+    const rightTrim = arrowParts[1].trim();
+    const startMs = parseTimestampMs(leftTrim);
+    const endMs = parseTimestampMs(rightTrim);
     if (startMs !== null && endMs !== null) {
+      if (leftTrim.startsWith('-') || rightTrim.startsWith('-')) {
+        diagnostics.push({
+          line: lineNum,
+          message: 'Negative timestamp clamped to 00:00.000',
+          severity: 'warning',
+        });
+      }
+      if (endMs < startMs + 100) {
+        diagnostics.push({
+          line: lineNum,
+          message: 'Inverted or too-short cue end timestamp clamped to start + 100ms',
+          severity: 'warning',
+        });
+      }
       return { startMs, endMs: Math.max(startMs + 100, endMs) };
     }
   } else {
     const commaIdx = raw.indexOf(',');
     if (commaIdx !== -1) {
-      const startPart = raw.slice(0, commaIdx);
-      const durPart = raw.slice(commaIdx + 1);
+      const startPart = raw.slice(0, commaIdx).trim();
+      const durPart = raw.slice(commaIdx + 1).trim();
       const startMs = parseTimestampMs(startPart);
       const durMs = parseTimestampMs(durPart);
       if (startMs !== null && durMs !== null) {
-        return { startMs, endMs: startMs + Math.max(100, durMs) };
+        if (startPart.startsWith('-') || durPart.startsWith('-')) {
+          diagnostics.push({
+            line: lineNum,
+            message: 'Negative cue time or duration clamped safely',
+            severity: 'warning',
+          });
+        }
+        if (durMs < 100) {
+          diagnostics.push({
+            line: lineNum,
+            message: 'Cue duration below 100ms clamped to minimum 0.100s',
+            severity: 'warning',
+          });
+        }
+        return {
+          startMs,
+          endMs: clampTimestampMs(startMs + Math.max(100, durMs)),
+        };
       }
     }
   }
@@ -635,13 +789,17 @@ function parseCssBlocks(
   return blocks;
 }
 
-export function parseCssSubSource(source: string): CssSubDocument {
+export function parseCsSubSource(source: string): CssSubDocument {
   const diagnostics: ParseDiagnostic[] = [];
   const styles: Record<string, StyleRule> = {
     body: { ...DEFAULT_BODY_STYLE },
   };
   const cues: SubtitleCue[] = [];
   const svgCues: SvgCue[] = [];
+
+  if (!source || !source.trim()) {
+    return { styles, cues, svgCues, diagnostics };
+  }
 
   const cleaned = stripCommentsPreserveLines(source);
 
@@ -781,7 +939,6 @@ export function parseCssSubSource(source: string): CssSubDocument {
       const bodyContent = cleaned.slice(topTagRe.lastIndex, bodyEnd);
       const bodyBaseOffset = topTagRe.lastIndex;
 
-      // Parse <span>...</span> and <svg>...</svg> cue blocks inside <body>
       const bodyTagRe = /<\s*(\/?)\s*(span|svg)\b([^>]*)>/gi;
       let bPos = 0;
 
@@ -857,7 +1014,9 @@ export function parseCssSubSource(source: string): CssSubDocument {
           const attrLayer = attrs.layer ?? attrs['z-index'];
           if (attrLayer !== undefined) {
             const parsedL = parseFloat(attrLayer);
-            if (Number.isFinite(parsedL)) layerOverride = parsedL;
+            if (Number.isFinite(parsedL)) {
+              layerOverride = Math.max(-1000, Math.min(1000, parsedL));
+            }
           }
 
           for (let lIdx = 0; lIdx < innerLines.length; lIdx++) {
@@ -872,7 +1031,9 @@ export function parseCssSubSource(source: string): CssSubDocument {
                 timeLine = elLine + lIdx;
               } else if (pName === 'layer' || pName === 'z-index') {
                 const parsedL = parseFloat(pVal);
-                if (Number.isFinite(parsedL)) layerOverride = parsedL;
+                if (Number.isFinite(parsedL)) {
+                  layerOverride = Math.max(-1000, Math.min(1000, parsedL));
+                }
               }
             }
           }
@@ -994,7 +1155,6 @@ export function parseCssSubSource(source: string): CssSubDocument {
     cursor = topTagRe.lastIndex;
   }
 
-  // Pass 1 of AST resolution: apply "body" CSS rule first so class rules inherit properly
   for (const blk of rawCssBlocks) {
     if (blk.selector === 'body') {
       const bodyRule: StyleRule = { ...DEFAULT_BODY_STYLE };
@@ -1005,7 +1165,6 @@ export function parseCssSubSource(source: string): CssSubDocument {
     }
   }
 
-  // Apply all non-body CSS selectors inheriting from resolved body
   for (const blk of rawCssBlocks) {
     if (blk.selector === 'body') continue;
     const existing = styles[blk.selector];
@@ -1018,7 +1177,6 @@ export function parseCssSubSource(source: string): CssSubDocument {
     styles[blk.selector] = rule;
   }
 
-  // Pass 2: Resolve each text cue's class selector and slice karaoke syllables
   for (const rc of rawCues) {
     const { resolved, unknownClass } = resolveStyleSelector(rc.classAttr, styles);
     if (unknownClass) {
@@ -1046,7 +1204,6 @@ export function parseCssSubSource(source: string): CssSubDocument {
     });
   }
 
-  // Pass 3: Resolve each <svg> cue's class selector
   for (const rs of rawSvgs) {
     const { resolved, unknownClass } = resolveStyleSelector(rs.classAttr, styles);
     if (unknownClass) {
@@ -1117,12 +1274,12 @@ function applyStyleProp(
 ): void {
   switch (key) {
     case 'font-family': {
-      const clean = val.replace(/['"]/g, '') as StyleRule['fontFamily'];
+      const clean = val.replace(/['"]/g, '').trim() as StyleRule['fontFamily'];
       if (VALID_FONTS.has(clean)) rule.fontFamily = clean;
       else {
         diagnostics.push({
           line: lineNum,
-          message: `Unknown font-family "${clean}". Available: DejaVuSans-Bold, DejaVuSans, DejaVuSerif-Bold, JetBrainsMono-Bold`,
+          message: `Unknown font-family "${clean}". Falling back to ${rule.fontFamily}`,
           severity: 'warning',
         });
       }
@@ -1135,18 +1292,45 @@ function applyStyleProp(
     }
     case 'letter-spacing': {
       const n = parseFloat(val);
-      if (Number.isFinite(n)) rule.letterSpacing = n;
+      if (Number.isFinite(n)) rule.letterSpacing = Math.max(-10, Math.min(40, n));
       break;
     }
-    case 'color':
-      rule.color = val;
+    case 'color': {
+      const res = sanitizeCssColor(val, rule.color);
+      rule.color = res.color;
+      if (!res.valid) {
+        diagnostics.push({
+          line: lineNum,
+          message: `Invalid color "${val}", falling back to ${rule.color}`,
+          severity: 'warning',
+        });
+      }
       break;
-    case 'karaoke-color':
-      rule.karaokeColor = val;
+    }
+    case 'karaoke-color': {
+      const res = sanitizeCssColor(val, rule.karaokeColor);
+      rule.karaokeColor = res.color;
+      if (!res.valid) {
+        diagnostics.push({
+          line: lineNum,
+          message: `Invalid karaoke-color "${val}", falling back to ${rule.karaokeColor}`,
+          severity: 'warning',
+        });
+      }
       break;
-    case 'outline-color':
-      rule.outlineColor = val;
+    }
+    case 'outline-color': {
+      const res = sanitizeCssColor(val, rule.outlineColor);
+      rule.outlineColor = res.color;
+      if (!res.valid) {
+        diagnostics.push({
+          line: lineNum,
+          message: `Invalid outline-color "${val}", falling back to ${rule.outlineColor}`,
+          severity: 'warning',
+        });
+      }
       break;
+    }
     case 'outline-width': {
       const n = parseFloat(val);
       if (Number.isFinite(n)) rule.outlineWidth = Math.max(0, Math.min(10, n));
@@ -1155,20 +1339,32 @@ function applyStyleProp(
     case 'shadow-offset': {
       const parts = val.split(/\s+/).map((p) => parseFloat(p));
       if (parts.length >= 2 && parts.every(Number.isFinite)) {
-        rule.shadowOffset = [parts[0], parts[1]];
+        rule.shadowOffset = [
+          Math.max(-32, Math.min(32, parts[0])),
+          Math.max(-32, Math.min(32, parts[1])),
+        ];
       }
       break;
     }
-    case 'shadow-color':
-      rule.shadowColor = val;
+    case 'shadow-color': {
+      const res = sanitizeCssColor(val, rule.shadowColor);
+      rule.shadowColor = res.color;
+      if (!res.valid) {
+        diagnostics.push({
+          line: lineNum,
+          message: `Invalid shadow-color "${val}", falling back to ${rule.shadowColor}`,
+          severity: 'warning',
+        });
+      }
       break;
+    }
     case 'effect': {
       const eff = val.trim().toLowerCase() as EffectId;
       if (VALID_EFFECTS.has(eff)) rule.effect = eff;
       else {
         diagnostics.push({
           line: lineNum,
-          message: `Unknown effect "${val}"`,
+          message: `Unsupported effect "${val}", using baseline "${rule.effect}"`,
           severity: 'warning',
         });
       }
@@ -1195,7 +1391,7 @@ function applyStyleProp(
     case 'layer':
     case 'z-index': {
       const n = parseFloat(val);
-      if (Number.isFinite(n)) rule.layer = n;
+      if (Number.isFinite(n)) rule.layer = Math.max(-1000, Math.min(1000, n));
       break;
     }
     case 'left':
@@ -1216,18 +1412,29 @@ function applyStyleProp(
       if (VALID_SVG_SHAPES.has(clean)) {
         rule.svgShape = clean;
       } else {
+        rule.svgShape = 'rect';
         diagnostics.push({
           line: lineNum,
-          message: `Unknown SVG shape "${val}". Available: rect, circle, ellipse, polygon, path`,
+          message: `Unknown SVG shape "${val}", falling back to basic "rect" shape`,
           severity: 'warning',
         });
       }
       break;
     }
     case 'view-box':
-    case 'viewbox':
-      rule.svgViewBox = stripOuterQuotes(val);
+    case 'viewbox': {
+      const clean = stripOuterQuotes(val);
+      if (isValidSvgViewBox(clean)) {
+        rule.svgViewBox = clean;
+      } else {
+        diagnostics.push({
+          line: lineNum,
+          message: `Invalid SVG view-box "${clean}", falling back to computed dimensions`,
+          severity: 'warning',
+        });
+      }
       break;
+    }
     case 'width': {
       const n = parseFloat(val);
       if (Number.isFinite(n)) rule.svgWidth = Math.max(16, Math.min(1920, n));
@@ -1295,24 +1502,60 @@ function applyStyleProp(
       if (Number.isFinite(n)) rule.svgRy = Math.max(0, n);
       break;
     }
-    case 'points':
-      rule.svgPoints = stripOuterQuotes(val);
+    case 'points': {
+      const clean = stripOuterQuotes(val);
+      rule.svgPoints = clean;
+      if (!isValidSvgPoints(clean)) {
+        diagnostics.push({
+          line: lineNum,
+          message: `Invalid SVG points "${clean}", rendering basic <rect> fallback`,
+          severity: 'warning',
+        });
+      }
       break;
+    }
     case 'd':
-    case 'path':
-      rule.svgPath = stripOuterQuotes(val);
+    case 'path': {
+      const clean = stripOuterQuotes(val);
+      rule.svgPath = clean;
+      if (!isValidSvgPathData(clean)) {
+        diagnostics.push({
+          line: lineNum,
+          message: `Invalid SVG path data "${clean}", rendering basic <rect> fallback`,
+          severity: 'warning',
+        });
+      }
       break;
-    case 'fill':
-      rule.svgFill = stripOuterQuotes(val);
+    }
+    case 'fill': {
+      const res = sanitizeCssColor(val, '#D9381E', true);
+      rule.svgFill = res.color;
+      if (!res.valid) {
+        diagnostics.push({
+          line: lineNum,
+          message: `Invalid SVG fill color "${val}", falling back to ${res.color}`,
+          severity: 'warning',
+        });
+      }
       break;
+    }
     case 'fill-opacity': {
       const n = parseFloat(val);
       if (Number.isFinite(n)) rule.svgFillOpacity = Math.max(0, Math.min(1, n));
       break;
     }
-    case 'stroke':
-      rule.svgStroke = stripOuterQuotes(val);
+    case 'stroke': {
+      const res = sanitizeCssColor(val, 'none', true);
+      rule.svgStroke = res.color;
+      if (!res.valid) {
+        diagnostics.push({
+          line: lineNum,
+          message: `Invalid SVG stroke color "${val}", falling back to ${res.color}`,
+          severity: 'warning',
+        });
+      }
       break;
+    }
     case 'stroke-width': {
       const n = parseFloat(val);
       if (Number.isFinite(n)) rule.svgStrokeWidth = Math.max(0, Math.min(64, n));
@@ -1346,9 +1589,9 @@ export function formatSyllableTimes(syllables: KaraokeSyllable[]): string {
     .join(' ');
 }
 
-export function serializeCssSubDocument(doc: CssSubDocument): string {
+export function serializeCsSubDocument(doc: CssSubDocument): string {
   const lines: string[] = [
-    '/* csSub HTML-like Subtitle & Karaoke Format (.csssub) */',
+    '/* csSub HTML-like Subtitle & Karaoke Format (.cssub) */',
     '<doctype csSub>',
     '<meta charset=utf-8>',
     '',

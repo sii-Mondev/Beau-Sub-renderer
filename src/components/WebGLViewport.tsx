@@ -1,12 +1,16 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { AlertTriangle, Monitor, Pause, Play } from 'lucide-react';
-import { rasterizeSvgToRgba } from '../engine/vectorOverlayRasterizer';
+import { AlertTriangle, Monitor, Pause, Play, RefreshCw } from 'lucide-react';
+import { Canvas2DFallbackRenderer } from '../engine/canvas2dFallbackRenderer';
+import {
+  createFallbackRectBitmap,
+  rasterizeSvgToRgba,
+} from '../engine/vectorOverlayRasterizer';
 import { WebGLSubtitleRenderer } from '../engine/webglSubtitleRenderer';
 import type { WasmTextPipeline } from '../engine/wasmTextPipeline';
 import {
   compileCssRuleToSvgMarkup,
   formatTimestampMs,
-} from '../parser/cssSubParser';
+} from '../parser/csSubParser';
 import type {
   AudioBandLevels,
   BackdropPattern,
@@ -73,14 +77,24 @@ export const WebGLViewport: React.FC<WebGLViewportProps> = ({
   onSvgError,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const fallbackCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const rendererRef = useRef<WebGLSubtitleRenderer | null>(null);
+  const canvas2dRef = useRef<Canvas2DFallbackRenderer>(new Canvas2DFallbackRenderer());
   const hudTrackRef = useRef<HTMLDivElement | null>(null);
+
   const [glError, setGlError] = useState<string | null>(null);
+  const [glContextLost, setGlContextLost] = useState(false);
+  const [glReinitNonce, setGlReinitNonce] = useState(0);
   const [svgUploadRev, setSvgUploadRev] = useState(0);
   const [glyphCount, setGlyphCount] = useState(0);
   const [debugBackdrop, setDebugBackdrop] = useState(true);
   const [stageHovered, setStageHovered] = useState(false);
   const [hudScrubbing, setHudScrubbing] = useState(false);
+
+  const usingCanvas2d =
+    glContextLost ||
+    Boolean(glError) ||
+    (wasmReady && !pipeline.hasLoadedFonts());
 
   const hudClientXToMs = useCallback(
     (clientX: number) => {
@@ -93,36 +107,62 @@ export const WebGLViewport: React.FC<WebGLViewportProps> = ({
     [currentTimeMs, durationMs]
   );
 
-  // Initialize WebGL2 renderer once
+  // Initialize WebGL2 renderer & attach webglcontextlost / webglcontextrestored handlers
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    try {
-      const renderer = new WebGLSubtitleRenderer(canvas);
-      const initRes = renderer.init(glyphFragSrc);
-      if (!initRes.ok) {
-        setGlError(initRes.error || 'Shader initialization failed');
-        onShaderError(initRes.error || 'Shader initialization failed');
-      } else {
-        setGlError(null);
-        onShaderError(null);
+
+    const initRenderer = () => {
+      rendererRef.current?.dispose();
+      rendererRef.current = null;
+      try {
+        const renderer = new WebGLSubtitleRenderer(canvas);
+        const initRes = renderer.init(glyphFragSrc);
+        if (!initRes.ok) {
+          setGlError(initRes.error || 'Shader initialization failed');
+          onShaderError(initRes.error || 'Shader initialization failed');
+        } else {
+          setGlError(null);
+          setGlContextLost(false);
+          onShaderError(null);
+        }
+        rendererRef.current = renderer;
+        setSvgUploadRev((r) => r + 1);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'WebGL2 initialization error';
+        setGlError(msg);
       }
-      rendererRef.current = renderer;
-      return () => {
-        renderer.dispose();
-        rendererRef.current = null;
-      };
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'WebGL2 initialization error';
-      setGlError(msg);
-    }
+    };
+
+    const handleContextLost = (e: Event) => {
+      e.preventDefault();
+      setGlContextLost(true);
+      setGlError('WebGL2 context lost — Canvas2D fallback active');
+    };
+
+    const handleContextRestored = () => {
+      setGlContextLost(false);
+      initRenderer();
+    };
+
+    canvas.addEventListener('webglcontextlost', handleContextLost);
+    canvas.addEventListener('webglcontextrestored', handleContextRestored);
+
+    initRenderer();
+
+    return () => {
+      canvas.removeEventListener('webglcontextlost', handleContextLost);
+      canvas.removeEventListener('webglcontextrestored', handleContextRestored);
+      rendererRef.current?.dispose();
+      rendererRef.current = null;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [glReinitNonce]);
 
   // Recompile glyph fragment shader when edited in Shader Lab
   useEffect(() => {
     const renderer = rendererRef.current;
-    if (!renderer) return;
+    if (!renderer || glContextLost) return;
     const res = renderer.updateGlyphShader(glyphFragSrc);
     if (!res.ok) {
       const msg = res.error || 'GLSL fragment compilation error';
@@ -132,12 +172,12 @@ export const WebGLViewport: React.FC<WebGLViewportProps> = ({
       setGlError(null);
       onShaderError(null);
     }
-  }, [glyphFragSrc, onShaderError]);
+  }, [glyphFragSrc, glContextLost, onShaderError]);
 
-  // Rasterize SVG overlay markup into RGBA8 GPU texture whenever source changes
+  // Rasterize Studio SVG overlay markup into RGBA8 GPU texture whenever source changes
   useEffect(() => {
     const renderer = rendererRef.current;
-    if (!renderer) return;
+    if (!renderer || glContextLost) return;
     const src = vectorOverlay.svgSource.trim();
     if (!src) {
       renderer.clearOverlayBitmap();
@@ -165,12 +205,12 @@ export const WebGLViewport: React.FC<WebGLViewportProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [vectorOverlay.svgSource, onSvgError]);
+  }, [vectorOverlay.svgSource, glContextLost, glReinitNonce, onSvgError]);
 
-  // Rasterize CSS-driven <svg> rules whenever document styles or svgCues change
+  // Rasterize CSS-driven <svg> rules whenever document styles, svgCues, or context change
   useEffect(() => {
     const renderer = rendererRef.current;
-    if (!renderer) return;
+    if (!renderer || glContextLost) return;
 
     const neededSelectors = new Set<string>();
     for (const svgCue of doc.svgCues) {
@@ -196,12 +236,15 @@ export const WebGLViewport: React.FC<WebGLViewportProps> = ({
 
       tasks.push(
         rasterizeSvgToRgba(xml)
+          .catch(() =>
+            createFallbackRectBitmap(
+              style.svgWidth ?? 140,
+              style.svgHeight ?? 140
+            )
+          )
           .then((bmp) => {
             if (cancelled) return;
             renderer.uploadSvgCueBitmap(sel, xml, bmp.width, bmp.height, bmp.data);
-          })
-          .catch(() => {
-            // Keep prior texture if CSS SVG declaration is temporarily invalid while typing
           })
       );
     }
@@ -215,13 +258,10 @@ export const WebGLViewport: React.FC<WebGLViewportProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [doc]);
+  }, [doc, glContextLost, glReinitNonce]);
 
-  // Render active frame whenever time, document, pattern, resolution, audio, or vector overlay update
+  // Render active frame via WebGL2 or automatic Canvas2D fallback compositor
   useEffect(() => {
-    const renderer = rendererRef.current;
-    if (!renderer) return;
-
     const width = resolution === '1080p' ? 1920 : 1280;
     const height = resolution === '1080p' ? 1080 : 720;
     const activeCues = doc.cues.filter(
@@ -231,7 +271,36 @@ export const WebGLViewport: React.FC<WebGLViewportProps> = ({
       (s) => currentTimeMs >= s.startMs && currentTimeMs <= s.endMs
     );
 
-    const stats = renderer.renderFrame(
+    const renderer = rendererRef.current;
+    if (!usingCanvas2d && renderer && !renderer.isContextLost()) {
+      const stats = renderer.renderFrame(
+        width,
+        height,
+        currentTimeMs,
+        pattern,
+        activeCues,
+        doc.styles,
+        pipeline,
+        shaderParams,
+        debugBackdrop,
+        audioBands,
+        vectorOverlay,
+        activeSvgCues
+      );
+      setGlyphCount(stats.renderedGlyphs);
+      return;
+    }
+
+    // Canvas2D parity fallback path
+    const fbCanvas = fallbackCanvasRef.current;
+    if (!fbCanvas) return;
+    if (fbCanvas.width !== width || fbCanvas.height !== height) {
+      fbCanvas.width = width;
+      fbCanvas.height = height;
+    }
+    const ctx = fbCanvas.getContext('2d');
+    const fbStats = canvas2dRef.current.renderFrame(
+      ctx,
       width,
       height,
       currentTimeMs,
@@ -239,15 +308,15 @@ export const WebGLViewport: React.FC<WebGLViewportProps> = ({
       activeCues,
       doc.styles,
       pipeline,
-      shaderParams,
       debugBackdrop,
       audioBands,
       vectorOverlay,
       activeSvgCues
     );
-    setGlyphCount(stats.renderedGlyphs);
+    setGlyphCount(fbStats.renderedGlyphs);
   }, [
     wasmReady,
+    usingCanvas2d,
     doc,
     currentTimeMs,
     pattern,
@@ -261,6 +330,14 @@ export const WebGLViewport: React.FC<WebGLViewportProps> = ({
     svgUploadRev,
   ]);
 
+  const recoveryBannerText = glContextLost
+    ? 'WebGL2 context lost · Canvas2D fallback active'
+    : glError
+      ? `${glError} · Canvas2D fallback active`
+      : wasmError
+        ? wasmError
+        : null;
+
   return (
     <section className="flex flex-col border border-[#18181B] bg-[#FFFFFF]">
       {/* Viewport Toolbar */}
@@ -268,13 +345,14 @@ export const WebGLViewport: React.FC<WebGLViewportProps> = ({
         <div className="flex items-center gap-3 text-xs font-medium text-[#141413]">
           <Monitor className="h-4 w-4 text-[#141413]" aria-hidden="true" />
           <span className="font-display text-sm font-semibold tracking-tight">
-            WebGL2 Stage
+            {usingCanvas2d ? 'Canvas2D Fallback Stage' : 'WebGL2 Stage'}
           </span>
           <span className="text-[#57534E]" aria-hidden="true">
             ·
           </span>
           <span className="font-mono text-xs text-[#57534E] tabular-nums">
-            {resolution === '1080p' ? '1920×1080' : '1280×720'} · ES 3.00 ·{' '}
+            {resolution === '1080p' ? '1920×1080' : '1280×720'} ·{' '}
+            {usingCanvas2d ? 'Canvas2D' : 'ES 3.00'} ·{' '}
             {wasmReady ? `${glyphCount} glyphs` : 'Loading WASM'}
           </span>
         </div>
@@ -353,9 +431,47 @@ export const WebGLViewport: React.FC<WebGLViewportProps> = ({
             e.stopPropagation();
             onDeselectCue();
           }}
-          className="block h-full w-full object-contain"
+          className={`block h-full w-full object-contain ${usingCanvas2d ? 'hidden' : ''}`}
           aria-label="WebGL2 and WebAssembly subtitle preview canvas"
         />
+
+        <canvas
+          ref={fallbackCanvasRef}
+          onClick={(e) => {
+            e.stopPropagation();
+            onDeselectCue();
+          }}
+          className={`block h-full w-full object-contain ${usingCanvas2d ? '' : 'hidden'}`}
+          aria-label="Canvas2D fallback subtitle preview canvas"
+        />
+
+        {/* Top-Edge Recovery Banner on Context Loss / WebGL2 Unavailable / WASM Degradation */}
+        {recoveryBannerText && (
+          <div
+            role="status"
+            data-keep-selection="true"
+            onClick={(e) => e.stopPropagation()}
+            className="absolute inset-x-3 top-3 z-30 flex flex-wrap items-center justify-between gap-3 border border-[#D97706] bg-[#141413]/95 px-3.5 py-2 text-xs text-[#F4F2ED]"
+          >
+            <div className="flex min-w-0 items-center gap-2.5">
+              <AlertTriangle className="h-4 w-4 shrink-0 text-[#D97706]" />
+              <span className="truncate font-mono text-[11px] leading-snug">
+                {recoveryBannerText}
+              </span>
+            </div>
+
+            {usingCanvas2d && (
+              <button
+                type="button"
+                onClick={() => setGlReinitNonce((n) => n + 1)}
+                className="flex items-center gap-1.5 border border-[#D97706] bg-[#D97706] px-2.5 py-1 text-[11px] font-semibold text-[#141413] hover:bg-[#F59E0B] whitespace-nowrap shrink-0"
+              >
+                <RefreshCw className="h-3 w-3" />
+                <span>Retry WebGL2</span>
+              </button>
+            )}
+          </div>
+        )}
 
         {/* Hover-Activated Full-Duration GUI Timeline Seekbar at 20% Backdrop Height */}
         <div
@@ -422,7 +538,6 @@ export const WebGLViewport: React.FC<WebGLViewportProps> = ({
             tabIndex={0}
             className="relative h-5 w-full cursor-ew-resize select-none border border-[#D1CBC0]/35 bg-[#1F1F1D]"
           >
-            {/* All Cue Line Spans across Total Duration */}
             {doc.cues.map((cue) => {
               const leftPct = (cue.startMs / Math.max(1, durationMs)) * 100;
               const widthPct = Math.max(
@@ -451,7 +566,6 @@ export const WebGLViewport: React.FC<WebGLViewportProps> = ({
               );
             })}
 
-            {/* Global Playhead Needle */}
             <div
               style={{
                 left: `${Math.max(0, Math.min(100, (currentTimeMs / Math.max(1, durationMs)) * 100))}%`,
@@ -462,15 +576,6 @@ export const WebGLViewport: React.FC<WebGLViewportProps> = ({
             </div>
           </div>
         </div>
-
-        {(wasmError || glError) && (
-          <div className="absolute inset-x-4 bottom-4 flex items-start gap-2.5 border border-[#D9381E] bg-[#141413]/95 px-4 py-3 text-xs text-[#F4F2ED]">
-            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#D9381E]" />
-            <div className="font-mono leading-relaxed">
-              {wasmError || glError}
-            </div>
-          </div>
-        )}
       </div>
     </section>
   );

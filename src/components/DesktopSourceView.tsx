@@ -8,14 +8,14 @@ import {
 import type { ShaderUniformParams, VectorOverlayConfig } from '../types/subtitle';
 
 interface DesktopSourceViewProps {
-  cssSubSource: string;
+  csSubSource: string;
   glyphFragSrc: string;
   shaderParams: ShaderUniformParams;
   vectorOverlay: VectorOverlayConfig;
 }
 
 export const DesktopSourceView: React.FC<DesktopSourceViewProps> = ({
-  cssSubSource,
+  csSubSource,
   glyphFragSrc,
   shaderParams,
   vectorOverlay,
@@ -23,12 +23,12 @@ export const DesktopSourceView: React.FC<DesktopSourceViewProps> = ({
   const files = useMemo(
     () =>
       generateCppSourceFiles(
-        cssSubSource,
+        csSubSource,
         glyphFragSrc,
         shaderParams,
         vectorOverlay
       ),
-    [cssSubSource, glyphFragSrc, shaderParams, vectorOverlay]
+    [csSubSource, glyphFragSrc, shaderParams, vectorOverlay]
   );
   const [selectedPath, setSelectedPath] = useState(files[0].path);
   const [query, setQuery] = useState('');
@@ -70,7 +70,7 @@ export const DesktopSourceView: React.FC<DesktopSourceViewProps> = ({
           type="button"
           onClick={() =>
             downloadCppSourceZip(
-              cssSubSource,
+              csSubSource,
               glyphFragSrc,
               shaderParams,
               vectorOverlay

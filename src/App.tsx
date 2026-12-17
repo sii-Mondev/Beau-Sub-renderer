@@ -14,11 +14,12 @@ import { GRAMMAR_PRESETS } from './grammar/csSubGrammarPresets';
 import {
   buildAutoWordSyllables,
   buildSyllablesFromCounts,
+  clampTimestampMs,
   countNonWhitespaceChars,
-  DEFAULT_CSSSUB_SOURCE,
-  parseCssSubSource,
-  serializeCssSubDocument,
-} from './parser/cssSubParser';
+  DEFAULT_CSSUB_SOURCE,
+  parseCsSubSource,
+  serializeCsSubDocument,
+} from './parser/csSubParser';
 import { GLYPH_FRAG_SRC } from './shaders/glslShaders';
 import type {
   AudioBandLevels,
@@ -36,11 +37,11 @@ import type {
   VectorOverlayConfig,
 } from './types/subtitle';
 
-const STORAGE_CSSSUB_KEY = 'cssub.source.v2';
-const STORAGE_SHADER_KEY = 'cssub.glyphFrag.v1';
-const STORAGE_GRAMMAR_KEY = 'cssub.grammarJs.v1';
-const STORAGE_CORPUS_KEY = 'cssub.corpusTxt.v1';
-const STORAGE_VECTOR_OVERLAY_KEY = 'cssub.vectorOverlay.v1';
+const STORAGE_CSSUB_KEY = 'csSub.source.v2';
+const STORAGE_SHADER_KEY = 'csSub.glyphFrag.v1';
+const STORAGE_GRAMMAR_KEY = 'csSub.grammarJs.v1';
+const STORAGE_CORPUS_KEY = 'csSub.corpusTxt.v1';
+const STORAGE_VECTOR_OVERLAY_KEY = 'csSub.vectorOverlay.v1';
 
 const DEFAULT_VECTOR_OVERLAY: VectorOverlayConfig = {
   enabled: true,
@@ -59,34 +60,49 @@ const PATTERNS_ORDER: BackdropPattern[] = [
   'chroma-gradient',
 ];
 
+function readSavedCsSubSource(): string {
+  try {
+    return (
+      localStorage.getItem(STORAGE_CSSUB_KEY) ||
+      localStorage.getItem('cssub.source.v2') ||
+      DEFAULT_CSSUB_SOURCE
+    );
+  } catch {
+    return DEFAULT_CSSUB_SOURCE;
+  }
+}
+
 export default function App() {
   const [bottomTab, setBottomTab] = useState<BottomWorkspaceTab>('prototype');
   const [activeView, setActiveView] = useState<StudioView>('studio');
   const [grammarJs, setGrammarJs] = useState<string>(() => {
     try {
-      return localStorage.getItem(STORAGE_GRAMMAR_KEY) || GRAMMAR_PRESETS[0].grammarJs;
+      return (
+        localStorage.getItem(STORAGE_GRAMMAR_KEY) ||
+        localStorage.getItem('cssub.grammarJs.v1') ||
+        GRAMMAR_PRESETS[0].grammarJs
+      );
     } catch {
       return GRAMMAR_PRESETS[0].grammarJs;
     }
   });
   const [corpusTxt, setCorpusTxt] = useState<string>(() => {
     try {
-      return localStorage.getItem(STORAGE_CORPUS_KEY) || GRAMMAR_PRESETS[0].corpusTxt;
+      return (
+        localStorage.getItem(STORAGE_CORPUS_KEY) ||
+        localStorage.getItem('cssub.corpusTxt.v1') ||
+        GRAMMAR_PRESETS[0].corpusTxt
+      );
     } catch {
       return GRAMMAR_PRESETS[0].corpusTxt;
     }
   });
-  const [cssSubSource, setCssSubSource] = useState<string>(() => {
-    try {
-      return localStorage.getItem(STORAGE_CSSSUB_KEY) || DEFAULT_CSSSUB_SOURCE;
-    } catch {
-      return DEFAULT_CSSSUB_SOURCE;
-    }
-  });
+  const [csSubSource, setCsSubSource] = useState<string>(() => readSavedCsSubSource());
   const [glyphFragSrc, setGlyphFragSrc] = useState<string>(() => {
     try {
       return (
         localStorage.getItem(STORAGE_SHADER_KEY) ||
+        localStorage.getItem('cssub.glyphFrag.v1') ||
         localStorage.getItem('klangsub.glyphFrag.v1') ||
         GLYPH_FRAG_SRC
       );
@@ -96,15 +112,7 @@ export default function App() {
   });
 
   const [doc, setDoc] = useState<CssSubDocument>(() =>
-    parseCssSubSource(
-      (() => {
-        try {
-          return localStorage.getItem(STORAGE_CSSSUB_KEY) || DEFAULT_CSSSUB_SOURCE;
-        } catch {
-          return DEFAULT_CSSSUB_SOURCE;
-        }
-      })()
-    )
+    parseCsSubSource(readSavedCsSubSource())
   );
 
   const [selectedCueId, setSelectedCueId] = useState<string | null>(
@@ -143,7 +151,9 @@ export default function App() {
 
   const [vectorOverlay, setVectorOverlay] = useState<VectorOverlayConfig>(() => {
     try {
-      const saved = localStorage.getItem(STORAGE_VECTOR_OVERLAY_KEY);
+      const saved =
+        localStorage.getItem(STORAGE_VECTOR_OVERLAY_KEY) ||
+        localStorage.getItem('cssub.vectorOverlay.v1');
       if (saved) {
         return { ...DEFAULT_VECTOR_OVERLAY, ...JSON.parse(saved) };
       }
@@ -165,20 +175,27 @@ export default function App() {
     }, 2200);
   }, []);
 
-  // Initialize HarfBuzz WASM + custom sub_kernel.wasm
+  // Initialize HarfBuzz WASM + custom sub_kernel.wasm (with resilient CPU/Canvas2D fallback)
   useEffect(() => {
     let active = true;
     pipelineRef.current
       .init()
       .then(() => {
-        if (active) setWasmReady(true);
+        if (!active) return;
+        setWasmReady(true);
+        if (pipelineRef.current.initWarnings.length > 0) {
+          setWasmError(pipelineRef.current.initWarnings[0]);
+        } else {
+          setWasmError(null);
+        }
       })
       .catch((err) => {
         if (active) {
+          setWasmReady(true);
           setWasmError(
             err instanceof Error
               ? err.message
-              : 'Failed to initialize WebAssembly shaping pipeline'
+              : 'WebAssembly shaping fallback active'
           );
         }
       });
@@ -329,9 +346,17 @@ export default function App() {
     });
   }, [currentTimeMs, durationMs]);
 
-  const handleChangeCssSubSource = useCallback((nextSrc: string) => {
-    setCssSubSource(nextSrc);
-    const parsed = parseCssSubSource(nextSrc);
+  const handleSeek = useCallback(
+    (ms: number) => {
+      const safe = clampTimestampMs(ms);
+      setCurrentTimeMs(Math.max(0, Math.min(durationMs, safe)));
+    },
+    [durationMs]
+  );
+
+  const handleChangeCsSubSource = useCallback((nextSrc: string) => {
+    setCsSubSource(nextSrc);
+    const parsed = parseCsSubSource(nextSrc);
     setDoc(parsed);
     setSelectedCueId((prev) =>
       parsed.cues.some((c) => c.id === prev) ||
@@ -343,8 +368,8 @@ export default function App() {
 
   const commitDocUpdate = useCallback((nextDoc: CssSubDocument) => {
     setDoc(nextDoc);
-    const serialized = serializeCssSubDocument(nextDoc);
-    setCssSubSource(serialized);
+    const serialized = serializeCsSubDocument(nextDoc);
+    setCsSubSource(serialized);
   }, []);
 
   const handleUpdateCue = useCallback(
@@ -563,17 +588,19 @@ export default function App() {
   );
 
   const handleResetDefault = useCallback(() => {
-    handleChangeCssSubSource(DEFAULT_CSSSUB_SOURCE);
+    handleChangeCsSubSource(DEFAULT_CSSUB_SOURCE);
     setGlyphFragSrc(GLYPH_FRAG_SRC);
-    localStorage.removeItem(STORAGE_CSSSUB_KEY);
+    localStorage.removeItem(STORAGE_CSSUB_KEY);
+    localStorage.removeItem('cssub.source.v2');
     localStorage.removeItem('cssub.ksubSource.v1');
     localStorage.removeItem(STORAGE_SHADER_KEY);
-    showToast('Restored default .csssub project and shaders');
-  }, [handleChangeCssSubSource, showToast]);
+    localStorage.removeItem('cssub.glyphFrag.v1');
+    showToast('Restored default .cssub project and shaders');
+  }, [handleChangeCsSubSource, showToast]);
 
   const handleSaveLocal = useCallback(() => {
     try {
-      localStorage.setItem(STORAGE_CSSSUB_KEY, cssSubSource);
+      localStorage.setItem(STORAGE_CSSUB_KEY, csSubSource);
       localStorage.setItem(STORAGE_SHADER_KEY, glyphFragSrc);
       localStorage.setItem(STORAGE_GRAMMAR_KEY, grammarJs);
       localStorage.setItem(STORAGE_CORPUS_KEY, corpusTxt);
@@ -585,7 +612,7 @@ export default function App() {
     } catch {
       showToast('Unable to access browser local storage');
     }
-  }, [cssSubSource, glyphFragSrc, grammarJs, corpusTxt, vectorOverlay, showToast]);
+  }, [csSubSource, glyphFragSrc, grammarJs, corpusTxt, vectorOverlay, showToast]);
 
   // Global Hotkey Dispatcher (mirrors SDL3 SeekbarEditor)
   useEffect(() => {
@@ -767,7 +794,7 @@ export default function App() {
       durationMs={durationMs}
       isPlaying={isPlaying}
       selectedCueId={selectedCueId}
-      onSeek={setCurrentTimeMs}
+      onSeek={handleSeek}
       onTogglePlay={handleTogglePlay}
       onSelectCue={setSelectedCueId}
       onDeselectCue={handleDeselectCue}
@@ -865,7 +892,7 @@ export default function App() {
               type="button"
               onClick={async () => {
                 await downloadCppSourceZip(
-                  cssSubSource,
+                  csSubSource,
                   glyphFragSrc,
                   shaderParams,
                   vectorOverlay
@@ -926,7 +953,7 @@ export default function App() {
                     cues={doc.cues}
                     svgCues={doc.svgCues}
                     selectedCueId={selectedCueId}
-                    onSeek={setCurrentTimeMs}
+                    onSeek={handleSeek}
                     onTogglePlay={handleTogglePlay}
                     onToggleLoop={() => setLoopEnabled((l) => !l)}
                     onPlaybackRateChange={setPlaybackRate}
@@ -939,13 +966,13 @@ export default function App() {
                 <div className="lg:col-span-5">
                   <DialogLinesEditor
                     doc={doc}
-                    cssSubSource={cssSubSource}
+                    csSubSource={csSubSource}
                     selectedCueId={selectedCueId}
                     currentTimeMs={currentTimeMs}
                     diagnostics={doc.diagnostics}
                     onSelectCue={setSelectedCueId}
                     onDeselectCue={handleDeselectCue}
-                    onSeek={setCurrentTimeMs}
+                    onSeek={handleSeek}
                     onUpdateCue={handleUpdateCue}
                     onAddCue={handleAddCue}
                     onDuplicateCue={handleDuplicateCue}
@@ -955,7 +982,7 @@ export default function App() {
                     onDuplicateSvgCue={handleDuplicateSvgCue}
                     onDeleteSvgCue={handleDeleteSvgCue}
                     onUpdateStyleRule={handleUpdateStyleRule}
-                    onChangeCssSubSource={handleChangeCssSubSource}
+                    onChangeCsSubSource={handleChangeCsSubSource}
                     onResetDefault={handleResetDefault}
                     audioMode={audioMode}
                     audioBands={audioBands}
@@ -990,7 +1017,7 @@ export default function App() {
                 onTogglePlay={handleTogglePlay}
                 currentTimeMs={currentTimeMs}
                 durationMs={durationMs}
-                onSeek={setCurrentTimeMs}
+                onSeek={handleSeek}
                 audioMode={audioMode}
                 audioBands={audioBands}
                 onAudioModeChange={handleAudioModeChange}
@@ -1000,7 +1027,7 @@ export default function App() {
 
             {activeView === 'source' && (
               <DesktopSourceView
-                cssSubSource={cssSubSource}
+                csSubSource={csSubSource}
                 glyphFragSrc={glyphFragSrc}
                 shaderParams={shaderParams}
                 vectorOverlay={vectorOverlay}
@@ -1013,7 +1040,7 @@ export default function App() {
           <GrammarLabView
             grammarJs={grammarJs}
             corpusTxt={corpusTxt}
-            activeCssSubSource={cssSubSource}
+            activeCsSubSource={csSubSource}
             onChangeGrammarJs={setGrammarJs}
             onChangeCorpusTxt={setCorpusTxt}
             onResetPreset={(presetId) => {

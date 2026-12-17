@@ -15,12 +15,53 @@ export interface RasterizedSvgBitmap {
   data: Uint8Array;
 }
 
-function parseSvgDimensions(svgSource: string): { width: number; height: number } {
+export function createFallbackRectBitmap(
+  width = 140,
+  height = 140,
+  fillRgba: [number, number, number, number] = [217, 56, 30, 235],
+  strokeRgba: [number, number, number, number] = [20, 20, 19, 255]
+): RasterizedSvgBitmap {
+  const w = Math.max(16, Math.min(1024, Math.round(width)));
+  const h = Math.max(16, Math.min(1024, Math.round(height)));
+  const data = new Uint8Array(w * h * 4);
+  const insetX = Math.max(2, Math.round(w * 0.12));
+  const insetY = Math.max(2, Math.round(h * 0.12));
+  const border = Math.max(2, Math.round(Math.min(w, h) * 0.04));
+
+  for (let y = insetY; y < h - insetY; y++) {
+    for (let x = insetX; x < w - insetX; x++) {
+      const isBorder =
+        x < insetX + border ||
+        x >= w - insetX - border ||
+        y < insetY + border ||
+        y >= h - insetY - border;
+      const col = isBorder ? strokeRgba : fillRgba;
+      const idx = (y * w + x) * 4;
+      data[idx] = col[0];
+      data[idx + 1] = col[1];
+      data[idx + 2] = col[2];
+      data[idx + 3] = col[3];
+    }
+  }
+  return { width: w, height: h, data };
+}
+
+function parseSvgDimensions(svgSource: string): {
+  width: number;
+  height: number;
+  hasParserError: boolean;
+} {
   try {
+    if (typeof DOMParser === 'undefined') {
+      return { width: 140, height: 140, hasParserError: false };
+    }
     const parser = new DOMParser();
     const doc = parser.parseFromString(svgSource, 'image/svg+xml');
+    const parserErr = doc.querySelector('parsererror');
     const svg = doc.querySelector('svg');
-    if (!svg) return { width: 960, height: 180 };
+    if (parserErr || !svg) {
+      return { width: 960, height: 180, hasParserError: Boolean(parserErr || !svg) };
+    }
 
     const wAttr = svg.getAttribute('width');
     const hAttr = svg.getAttribute('height');
@@ -48,9 +89,10 @@ function parseSvgDimensions(svgSource: string): { width: number; height: number 
     return {
       width: Math.max(16, Math.round(w * scale)),
       height: Math.max(16, Math.round(h * scale)),
+      hasParserError: false,
     };
   } catch {
-    return { width: 960, height: 180 };
+    return { width: 960, height: 180, hasParserError: false };
   }
 }
 
@@ -67,6 +109,14 @@ export async function rasterizeSvgToRgba(
   }
 
   const dims = parseSvgDimensions(trimmed);
+  if (dims.hasParserError) {
+    throw new Error('Malformed XML/SVG markup detected.');
+  }
+
+  if (typeof Blob === 'undefined' || typeof Image === 'undefined' || typeof document === 'undefined') {
+    return createFallbackRectBitmap(dims.width, dims.height);
+  }
+
   const blob = new Blob([trimmed], { type: 'image/svg+xml;charset=utf-8' });
   const url = URL.createObjectURL(blob);
 

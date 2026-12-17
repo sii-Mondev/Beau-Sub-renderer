@@ -24,7 +24,7 @@ import {
 interface GrammarLabViewProps {
   grammarJs: string;
   corpusTxt: string;
-  activeCssSubSource: string;
+  activeCsSubSource: string;
   onChangeGrammarJs: (next: string) => void;
   onChangeCorpusTxt: (next: string) => void;
   onResetPreset: (presetId: string) => void;
@@ -36,7 +36,7 @@ type RightPaneTab = 'results' | 'corpus' | 'probe';
 export const GrammarLabView: React.FC<GrammarLabViewProps> = ({
   grammarJs,
   corpusTxt,
-  activeCssSubSource,
+  activeCsSubSource,
   onChangeGrammarJs,
   onChangeCorpusTxt,
   onResetPreset,
@@ -73,8 +73,8 @@ export const GrammarLabView: React.FC<GrammarLabViewProps> = ({
   const studioProbeResult = useMemo(() => {
     void runNonce;
     if (!compilation.grammar) return null;
-    return parseWithCompiledGrammar(compilation.grammar, activeCssSubSource);
-  }, [compilation.grammar, activeCssSubSource, runNonce]);
+    return parseWithCompiledGrammar(compilation.grammar, activeCsSubSource);
+  }, [compilation.grammar, activeCsSubSource, runNonce]);
 
   const passedCount = corpusResults.filter((r) => r.passed).length;
   const totalCount = corpusResults.length;
@@ -109,7 +109,7 @@ export const GrammarLabView: React.FC<GrammarLabViewProps> = ({
   const handleExportGrammarBundle = async () => {
     const zip = new JSZip();
     zip.file('grammar.js', grammarJs);
-    zip.file('test/corpus/csssub.txt', corpusTxt);
+    zip.file('test/corpus/cssub.txt', corpusTxt);
     const blob = await zip.generateAsync({ type: 'blob' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -262,7 +262,7 @@ export const GrammarLabView: React.FC<GrammarLabViewProps> = ({
           />
         </section>
 
-        {/* Right: Corpus Results, === / --- Corpus Editor & Live .csssub Probe */}
+        {/* Right: Corpus Results, === / --- Corpus Editor & Live .cssub Probe */}
         <section className="flex flex-col border border-[#18181B] bg-[#FFFFFF] lg:col-span-6">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#D1CBC0] bg-[#EAE6DF] px-4 py-2">
             <div className="flex items-center gap-1" role="tablist">
@@ -270,7 +270,7 @@ export const GrammarLabView: React.FC<GrammarLabViewProps> = ({
                 [
                   ['results', `Results (${passedCount}/${totalCount})`],
                   ['corpus', 'Corpus (=== / ---)'],
-                  ['probe', 'Active .csssub Probe'],
+                  ['probe', 'Active .cssub Probe'],
                 ] as [RightPaneTab, string][]
               ).map(([tabKey, label]) => (
                 <button
@@ -400,7 +400,7 @@ export const GrammarLabView: React.FC<GrammarLabViewProps> = ({
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#D1CBC0] bg-[#F4F2ED] px-4 py-2 text-xs">
                 <span className="font-medium text-[#141413]">
                   Live parse of active Prototype Studio{' '}
-                  <span className="font-mono">.csssub</span> script
+                  <span className="font-mono">.cssub</span> script
                 </span>
                 {studioProbeResult && (
                   <span

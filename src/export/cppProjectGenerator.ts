@@ -11,7 +11,7 @@ import type { ShaderUniformParams, VectorOverlayConfig } from '../types/subtitle
 
 export interface CppSourceFile {
   path: string;
-  language: 'cmake' | 'json' | 'cpp' | 'glsl' | 'markdown' | 'csssub' | 'svg';
+  language: 'cmake' | 'json' | 'cpp' | 'glsl' | 'markdown' | 'cssub' | 'svg';
   summary: string;
   content: string;
 }
@@ -140,13 +140,24 @@ add_executable(cssub_viewer
 target_include_directories(cssub_viewer PRIVATE \${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(cssub_viewer PRIVATE cssub_core)
 
-# Copy shared GLSL ES 3.00 shaders, fonts, SVG overlay, and sample .csssub beside binary
+# Copy shared GLSL ES 3.00 shaders, fonts, SVG overlay, and sample .cssub beside binary
 add_custom_command(TARGET cssub_viewer POST_BUILD
   COMMAND \${CMAKE_COMMAND} -E copy_directory
     \${CMAKE_CURRENT_SOURCE_DIR}/shaders $<TARGET_FILE_DIR:cssub_viewer>/shaders
   COMMAND \${CMAKE_COMMAND} -E copy_directory
     \${CMAKE_CURRENT_SOURCE_DIR}/assets $<TARGET_FILE_DIR:cssub_viewer>/assets
 )
+
+# Headless CTest resilience verification (parser, timing, SVG fallbacks, layer sorting)
+include(CTest)
+if(BUILD_TESTING)
+  add_executable(cssub_tests
+    tests/CssSubTests.cpp
+    src/parser/CssSubParser.cpp
+  )
+  target_include_directories(cssub_tests PRIVATE \${CMAKE_CURRENT_SOURCE_DIR}/src)
+  add_test(NAME CssSubResilienceTests COMMAND cssub_tests)
+endif()
 `,
     },
     {
@@ -232,7 +243,8 @@ Native C++20 custom subtitle, audio-reactive shader, and SVG vector overlay rend
 \`\`\`powershell
 cmake --preset windows-x64-vcpkg
 cmake --build --preset windows-x64-vcpkg
-.\\build\\windows-x64\\cssub_viewer.exe assets\\demo.csssub
+ctest --test-dir build/windows-x64 --output-on-failure
+.\\build\\windows-x64\\cssub_viewer.exe assets\\demo.cssub
 \`\`\`
 
 Pass \`--no-backdrop\` to disable Pass 1 \`RenderTestBackdrop()\` and composite transparent SVG overlays + subtitles over an external video pass.
@@ -256,7 +268,7 @@ Include \`include/cssub/cssub.h\` and link target \`cssub_core\` (\`libcssub\`):
 - \`Ctrl + Enter\`: Insert new subtitle cue at playhead
 - \`Ctrl + D\`: Duplicate selected dialog line
 - \`Ctrl + R\`: Hot-reload GLSL ES 3.00 shaders from \`shaders/\`
-- \`Ctrl + S\`: Save edited \`.csssub\` script to disk
+- \`Ctrl + S\`: Save edited \`.cssub\` script to disk
 - \`B\`: Cycle procedural GLSL test pattern backdrop
 - \`T\`: Toggle \`RenderTestBackdrop()\` debug scene on/off
 - \`M\`: Toggle synthesized test-beat PCM signal into KissFFT \`AudioAnalyzer\`
@@ -297,8 +309,8 @@ typedef struct CssSubVectorTransform {
 CssSubEngine* cssub_create(const char* fonts_dir, const char* shader_dir);
 void cssub_destroy(CssSubEngine* engine);
 
-int cssub_load_script_file(CssSubEngine* engine, const char* csssub_path);
-int cssub_load_script_memory(CssSubEngine* engine, const char* csssub_utf8);
+int cssub_load_script_file(CssSubEngine* engine, const char* cssub_path);
+int cssub_load_script_memory(CssSubEngine* engine, const char* cssub_utf8);
 
 void cssub_set_debug_backdrop(CssSubEngine* engine, int enabled, int pattern);
 
@@ -555,6 +567,11 @@ public:
                               std::vector<uint8_t>& outRgba,
                               int& outWidth,
                               int& outHeight);
+  static void BuildFallbackRectRgba(int reqW,
+                                    int reqH,
+                                    std::vector<uint8_t>& outRgba,
+                                    int& outWidth,
+                                    int& outHeight);
 
   bool LoadFromFile(const std::string& svgPath);
   bool LoadFromMemory(const std::string& svgXml);
@@ -639,6 +656,41 @@ bool VectorOverlay::RasterizeSvgXml(const std::string& svgXml,
   outWidth = w;
   outHeight = h;
   return true;
+}
+
+void VectorOverlay::BuildFallbackRectRgba(int reqW,
+                                          int reqH,
+                                          std::vector<uint8_t>& outRgba,
+                                          int& outWidth,
+                                          int& outHeight) {
+  int w = std::clamp(reqW, 16, 1024);
+  int h = std::clamp(reqH, 16, 1024);
+  std::vector<uint8_t> pixels(static_cast<size_t>(w) * static_cast<size_t>(h) * 4, 0);
+  int insetX = std::max(2, static_cast<int>(std::lround(w * 0.12f)));
+  int insetY = std::max(2, static_cast<int>(std::lround(h * 0.12f)));
+  int border = std::max(2, static_cast<int>(std::lround(std::min(w, h) * 0.04f)));
+
+  for (int y = insetY; y < h - insetY; ++y) {
+    for (int x = insetX; x < w - insetX; ++x) {
+      bool isBorder = (x < insetX + border || x >= w - insetX - border ||
+                       y < insetY + border || y >= h - insetY - border);
+      size_t idx = (static_cast<size_t>(y) * static_cast<size_t>(w) + static_cast<size_t>(x)) * 4;
+      if (isBorder) {
+        pixels[idx] = 20;
+        pixels[idx + 1] = 20;
+        pixels[idx + 2] = 19;
+        pixels[idx + 3] = 255;
+      } else {
+        pixels[idx] = 217;
+        pixels[idx + 1] = 56;
+        pixels[idx + 2] = 30;
+        pixels[idx + 3] = 235;
+      }
+    }
+  }
+  outRgba = std::move(pixels);
+  outWidth = w;
+  outHeight = h;
 }
 
 bool VectorOverlay::Init() {
@@ -811,15 +863,15 @@ void cssub_destroy(CssSubEngine* engine) {
   delete engine;
 }
 
-int cssub_load_script_file(CssSubEngine* engine, const char* csssub_path) {
-  if (!engine || !csssub_path) return 0;
-  engine->doc = CssSubParser::LoadFromFile(csssub_path);
-  return (engine->doc.cues.empty() && engine->doc.svgCues.empty()) ? 0 : 1;
+int cssub_load_script_file(CssSubEngine* engine, const char* cssub_path) {
+  if (!engine || !cssub_path) return 0;
+  engine->doc = CssSubParser::LoadFromFile(cssub_path);
+  return 1;
 }
 
-int cssub_load_script_memory(CssSubEngine* engine, const char* csssub_utf8) {
-  if (!engine || !csssub_utf8) return 0;
-  engine->doc = CssSubParser::Parse(csssub_utf8);
+int cssub_load_script_memory(CssSubEngine* engine, const char* cssub_utf8) {
+  if (!engine || !cssub_utf8) return 0;
+  engine->doc = CssSubParser::Parse(cssub_utf8);
   return 1;
 }
 
@@ -958,7 +1010,7 @@ int main(int argc, char* argv[]) {
   }
   SDL_GL_SetSwapInterval(1);
 
-  std::string cssSubPath = "assets/demo.csssub";
+  std::string csSubPath = "assets/demo.cssub";
   std::string svgPath = "assets/overlay.svg";
   bool debugTestBackdrop = true;
   for (int i = 1; i < argc; ++i) {
@@ -968,10 +1020,10 @@ int main(int argc, char* argv[]) {
     } else if (arg == "--svg" && i + 1 < argc) {
       svgPath = argv[++i];
     } else {
-      cssSubPath = arg;
+      csSubPath = arg;
     }
   }
-  CssSubDocument doc = CssSubParser::LoadFromFile(cssSubPath);
+  CssSubDocument doc = CssSubParser::LoadFromFile(csSubPath);
 
   TextPipeline textPipeline;
   if (!textPipeline.Init("assets/fonts", "DejaVuSans-Bold")) {
@@ -1010,7 +1062,7 @@ int main(int argc, char* argv[]) {
   uniforms.chromaOffset = ${fmtFloat(uniformParams.chromaOffset)};
   uniforms.waveAmp = ${fmtFloat(uniformParams.waveAmp)};
 
-  SeekbarEditor editor(doc, cssSubPath);
+  SeekbarEditor editor(doc, csSubPath);
   bool running = true;
   Uint64 lastTick = SDL_GetTicks();
   double synthClockSec = 0.0;
@@ -1078,6 +1130,7 @@ struct AtlasGlyph {
   float u0 = 0.0f, v0 = 0.0f, u1 = 0.0f, v1 = 0.0f;
   int width = 0, height = 0;
   int bearingX = 0, bearingY = 0;
+  bool isPlaceholder = false;
 };
 
 struct ShapedGlyph {
@@ -1085,6 +1138,8 @@ struct ShapedGlyph {
   float xAdvance = 0.0f, yAdvance = 0.0f;
   float xOffset = 0.0f, yOffset = 0.0f;
   float sylStartSec = 0.0f, sylEndSec = 0.0f;
+  bool isWhitespace = false;
+  bool isMissingGlyph = false;
 };
 
 class TextPipeline {
@@ -1093,7 +1148,10 @@ public:
   void Shutdown();
 
   std::vector<ShapedGlyph> ShapeCue(const SubtitleCue& cue, const StyleRule& style);
-  const AtlasGlyph* GetOrRasterizeGlyph(const std::string& fontFamily, uint32_t glyphId, int pixelSize = 64);
+  const AtlasGlyph* GetOrRasterizeGlyph(const std::string& fontFamily,
+                                          uint32_t glyphId,
+                                          int pixelSize = 64,
+                                          bool allowPlaceholder = false);
 
   int AtlasSize() const { return kAtlasSize; }
   const std::vector<uint8_t>& AtlasDataRG() const { return atlasRG_; }
@@ -1154,40 +1212,66 @@ void TextPipeline::Shutdown() {
 }
 
 const TextPipeline::LoadedFont* TextPipeline::GetOrLoadFont(const std::string& family) {
-  std::string key = family.empty() ? defaultFamily_ : family;
-  auto it = fonts_.find(key);
-  if (it != fonts_.end()) return &it->second;
-
-  std::string path = fontsDir_ + "/" + key + ".ttf";
-  FT_Face face = nullptr;
-  if (FT_New_Face(ftLib_, path.c_str(), 0, &face) != 0) {
-    if (key != defaultFamily_) {
-      return GetOrLoadFont(defaultFamily_);
+  std::vector<std::string> candidates;
+  if (!family.empty()) candidates.push_back(family);
+  if (std::find(candidates.begin(), candidates.end(), defaultFamily_) == candidates.end()) {
+    candidates.push_back(defaultFamily_);
+  }
+  const char* kFallbackFamilies[] = { "DejaVuSans-Bold", "DejaVuSans", "DejaVuSerif-Bold", "JetBrainsMono-Bold" };
+  for (const char* fb : kFallbackFamilies) {
+    if (std::find(candidates.begin(), candidates.end(), fb) == candidates.end()) {
+      candidates.emplace_back(fb);
     }
-    return nullptr;
   }
 
-  FT_Set_Pixel_Sizes(face, 0, 64);
-  hb_font_t* hbFont = hb_ft_font_create_referenced(face);
-  if (!hbFont) {
-    FT_Done_Face(face);
-    return nullptr;
-  }
+  for (const std::string& key : candidates) {
+    auto it = fonts_.find(key);
+    if (it != fonts_.end()) return &it->second;
 
-  auto [inserted, _] = fonts_.emplace(key, LoadedFont{ face, hbFont });
-  return &inserted->second;
+    std::string path = fontsDir_ + "/" + key + ".ttf";
+    FT_Face face = nullptr;
+    if (FT_New_Face(ftLib_, path.c_str(), 0, &face) != 0) {
+      continue;
+    }
+
+    FT_Set_Pixel_Sizes(face, 0, 64);
+    hb_font_t* hbFont = hb_ft_font_create_referenced(face);
+    if (!hbFont) {
+      FT_Done_Face(face);
+      continue;
+    }
+
+    auto [inserted, _] = fonts_.emplace(key, LoadedFont{ face, hbFont });
+    return &inserted->second;
+  }
+  return nullptr;
+}
+
+static bool IsWhitespaceCp(FriBidiChar cp) {
+  return cp == ' ' || cp == '\\t' || cp == '\\n' || cp == '\\r' ||
+         cp == 0x00A0 || (cp >= 0x2000 && cp <= 0x200B) || cp == 0x3000;
 }
 
 std::vector<ShapedGlyph> TextPipeline::ShapeCue(const SubtitleCue& cue, const StyleRule& style) {
   const LoadedFont* font = GetOrLoadFont(style.fontFamily);
   if (!font || !font->hbFont) return {};
 
+  std::vector<KaraokeSyllable> fallbackSyls;
+  const std::vector<KaraokeSyllable>* sylSource = &cue.syllables;
+  if (sylSource->empty()) {
+    fallbackSyls = CssSubParser::BuildSyllablesFromCounts(
+      cue.rawText, {}, {}, std::max(100, cue.endMs - cue.startMs)
+    );
+    sylSource = &fallbackSyls;
+  }
+  if (sylSource->empty()) return {};
+
   // Build UTF-32 codepoints directly per syllable so FriBidi V_to_L preserves exact cluster timing
   std::vector<FriBidiChar> logical;
   std::vector<int> charToSyl;
 
-  for (size_t s = 0; s < cue.syllables.size(); ++s) {
-    const std::string& utf8 = cue.syllables[s].text;
+  for (size_t s = 0; s < sylSource->size(); ++s) {
+    const std::string& utf8 = (*sylSource)[s].text;
     if (utf8.empty()) continue;
     std::vector<FriBidiChar> cpBuf(utf8.size() + 1);
     FriBidiStrIndex cpLen = fribidi_charset_to_unicode(
@@ -1236,14 +1320,22 @@ std::vector<ShapedGlyph> TextPipeline::ShapeCue(const SubtitleCue& cue, const St
   result.reserve(count);
   for (unsigned int i = 0; i < count; ++i) {
     int sylIdx = 0;
+    FriBidiChar cp = 0;
     if (infos[i].cluster < visualSylMap.size()) {
       sylIdx = visualSylMap[infos[i].cluster];
+      cp = visual[infos[i].cluster];
     }
-    const auto& syl = cue.syllables[std::min<size_t>(sylIdx, cue.syllables.size() - 1)];
+    const auto& syl = (*sylSource)[std::min<size_t>(sylIdx, sylSource->size() - 1)];
 
     ShapedGlyph sg{};
     sg.glyphId = infos[i].codepoint;
-    sg.xAdvance = (pos[i].x_advance / 64.0f) * scale + style.letterSpacing;
+    sg.isWhitespace = IsWhitespaceCp(cp);
+    sg.isMissingGlyph = (sg.glyphId == 0 && !sg.isWhitespace);
+    float rawAdv = (pos[i].x_advance / 64.0f) * scale;
+    if (sg.isMissingGlyph && rawAdv <= 1.0f) {
+      rawAdv = style.fontSize * 0.62f;
+    }
+    sg.xAdvance = rawAdv + style.letterSpacing;
     sg.yAdvance = (pos[i].y_advance / 64.0f) * scale;
     sg.xOffset = (pos[i].x_offset / 64.0f) * scale;
     sg.yOffset = (pos[i].y_offset / 64.0f) * scale;
@@ -1257,26 +1349,47 @@ std::vector<ShapedGlyph> TextPipeline::ShapeCue(const SubtitleCue& cue, const St
 }
 
 const AtlasGlyph* TextPipeline::GetOrRasterizeGlyph(
-    const std::string& fontFamily, uint32_t glyphId, int pixelSize) {
+    const std::string& fontFamily, uint32_t glyphId, int pixelSize, bool allowPlaceholder) {
   std::string familyKey = fontFamily.empty() ? defaultFamily_ : fontFamily;
-  std::string key = familyKey + ":" + std::to_string(glyphId) + ":" + std::to_string(pixelSize);
+  std::string key = familyKey + ":" + std::to_string(glyphId) + ":" + std::to_string(pixelSize)
+                  + (allowPlaceholder ? ":ph" : "");
   auto it = cache_.find(key);
   if (it != cache_.end()) return &it->second;
 
   const LoadedFont* font = GetOrLoadFont(familyKey);
-  if (!font || !font->ftFace) return nullptr;
+  int bw = 0;
+  int bh = 0;
+  int bearingX = 0;
+  int bearingY = 0;
+  int pitch = 0;
+  const uint8_t* bitmapBuf = nullptr;
+  bool usePlaceholder = false;
 
-  FT_Set_Pixel_Sizes(font->ftFace, 0, pixelSize);
-  if (FT_Load_Glyph(font->ftFace, glyphId, FT_LOAD_RENDER) != 0) return nullptr;
+  if (font && font->ftFace) {
+    FT_Set_Pixel_Sizes(font->ftFace, 0, pixelSize);
+    if (FT_Load_Glyph(font->ftFace, glyphId, FT_LOAD_RENDER) == 0) {
+      FT_GlyphSlot slot = font->ftFace->glyph;
+      bw = static_cast<int>(slot->bitmap.width);
+      bh = static_cast<int>(slot->bitmap.rows);
+      bearingX = slot->bitmap_left;
+      bearingY = slot->bitmap_top;
+      pitch = slot->bitmap.pitch;
+      bitmapBuf = slot->bitmap.buffer;
+    }
+  }
 
-  FT_GlyphSlot slot = font->ftFace->glyph;
-  int bw = static_cast<int>(slot->bitmap.width);
-  int bh = static_cast<int>(slot->bitmap.rows);
-
-  if (bw <= 0 || bh <= 0) {
-    AtlasGlyph empty{};
-    auto [inserted, _] = cache_.emplace(key, empty);
-    return &inserted->second;
+  if (bw <= 0 || bh <= 0 || !bitmapBuf) {
+    if (glyphId == 0 || allowPlaceholder) {
+      usePlaceholder = true;
+      bw = std::max(16, static_cast<int>(std::lround(pixelSize * 0.50f)));
+      bh = std::max(20, static_cast<int>(std::lround(pixelSize * 0.68f)));
+      bearingX = 2;
+      bearingY = bh;
+    } else {
+      AtlasGlyph empty{};
+      auto [inserted, _] = cache_.emplace(key, empty);
+      return &inserted->second;
+    }
   }
 
   constexpr int pad = 10;
@@ -1302,15 +1415,27 @@ const AtlasGlyph* TextPipeline::GetOrRasterizeGlyph(
   shelfX_ += boxW + 2;
   shelfRowH_ = std::max(shelfRowH_, boxH);
 
-  // Build normalized coverage grid for padded glyph box
+  // Build normalized coverage grid for padded glyph box (or framed .notdef placeholder)
   std::vector<float> inside(boxW * boxH, 0.0f);
-  for (int y = 0; y < boxH; ++y) {
-    int by = y - pad;
-    if (by < 0 || by >= bh) continue;
-    for (int x = 0; x < boxW; ++x) {
-      int bx = x - pad;
-      if (bx >= 0 && bx < bw) {
-        inside[y * boxW + x] = slot->bitmap.buffer[by * slot->bitmap.pitch + bx] / 255.0f;
+  if (usePlaceholder) {
+    int stroke = std::max(3, static_cast<int>(std::lround(pixelSize * 0.06f)));
+    for (int y = pad; y < pad + bh && y < boxH; ++y) {
+      for (int x = pad; x < pad + bw && x < boxW; ++x) {
+        if (x < pad + stroke || x >= pad + bw - stroke ||
+            y < pad + stroke || y >= pad + bh - stroke) {
+          inside[y * boxW + x] = 1.0f;
+        }
+      }
+    }
+  } else {
+    for (int y = 0; y < boxH; ++y) {
+      int by = y - pad;
+      if (by < 0 || by >= bh) continue;
+      for (int x = 0; x < boxW; ++x) {
+        int bx = x - pad;
+        if (bx >= 0 && bx < bw) {
+          inside[y * boxW + x] = bitmapBuf[by * pitch + bx] / 255.0f;
+        }
       }
     }
   }
@@ -1364,8 +1489,9 @@ const AtlasGlyph* TextPipeline::GetOrRasterizeGlyph(
   g.v1 = static_cast<float>(ay + boxH) / kAtlasSize;
   g.width = boxW;
   g.height = boxH;
-  g.bearingX = slot->bitmap_left - pad;
-  g.bearingY = slot->bitmap_top + pad;
+  g.bearingX = bearingX - pad;
+  g.bearingY = bearingY + pad;
+  g.isPlaceholder = usePlaceholder;
 
   auto [inserted, _] = cache_.emplace(key, g);
   return &inserted->second;
@@ -1375,7 +1501,7 @@ const AtlasGlyph* TextPipeline::GetOrRasterizeGlyph(
     {
       path: 'src/parser/CssSubParser.hpp',
       language: 'cpp',
-      summary: 'HTML-like .csssub subtitle AST definitions and parser interface synced with web studio.',
+      summary: 'HTML-like .cssub subtitle AST definitions and parser interface synced with web studio.',
       content: `#pragma once
 #include <optional>
 #include <string>
@@ -1463,6 +1589,11 @@ public:
   static bool SaveToFile(const std::string& path, const CssSubDocument& doc);
   static float ResolveCueLayer(const SubtitleCue& cue, const std::unordered_map<std::string, StyleRule>& styles);
   static float ResolveSvgLayer(const SvgCue& svgCue, const std::unordered_map<std::string, StyleRule>& styles);
+  static std::string SanitizeCssColor(const std::string& raw, const std::string& fallback, bool allowNone = true);
+  static bool IsValidSvgPathData(const std::string& d);
+  static bool IsValidSvgPoints(const std::string& pts);
+  static bool IsValidSvgViewBox(const std::string& vb);
+  static std::string CompileFallbackRectSvgMarkup(int w, int h, const std::string& fill, const std::string& stroke, const StyleRule& style);
   static std::string CompileStyleToSvgMarkup(const StyleRule& style);
   static int CountNonWhitespaceCodepoints(const std::string& text);
   static std::vector<KaraokeSyllable> BuildSyllablesFromCounts(
@@ -1545,16 +1676,39 @@ static std::optional<float> ParseNormalizedScreenPos(const std::string& val, flo
   return std::clamp(*n, 0.02f, 0.98f);
 }
 
+static bool ParseStrictDouble(const std::string& s, double& outVal) {
+  std::string t = TrimCopy(s);
+  if (t.empty()) return false;
+  char* end = nullptr;
+  double v = std::strtod(t.c_str(), &end);
+  if (end == t.c_str() || !std::isfinite(v)) return false;
+  while (*end && std::isspace(static_cast<unsigned char>(*end))) ++end;
+  if (*end != '\\0') return false;
+  outVal = v;
+  return true;
+}
+
 static int ParseTsMs(const std::string& s) {
-  std::stringstream ss(TrimCopy(s));
+  constexpr int kMaxTimelineMs = 86400000;
+  std::string clean = TrimCopy(s);
+  if (clean.empty()) return 0;
+  std::stringstream ss(clean);
   std::string part;
   std::vector<double> vals;
   while (std::getline(ss, part, ':')) {
-    vals.push_back(std::strtod(part.c_str(), nullptr));
+    double v = 0.0;
+    if (!ParseStrictDouble(part, v)) return 0;
+    vals.push_back(v);
   }
-  if (vals.size() == 2) return std::max(0, static_cast<int>(std::llround((vals[0] * 60.0 + vals[1]) * 1000.0)));
-  if (vals.size() == 3) return std::max(0, static_cast<int>(std::llround((vals[0] * 3600.0 + vals[1] * 60.0 + vals[2]) * 1000.0)));
-  return vals.empty() ? 0 : std::max(0, static_cast<int>(std::llround(vals[0] * 1000.0)));
+  double sec = 0.0;
+  if (vals.size() == 2) sec = vals[0] * 60.0 + vals[1];
+  else if (vals.size() == 3) sec = vals[0] * 3600.0 + vals[1] * 60.0 + vals[2];
+  else if (vals.size() == 1) sec = vals[0];
+  if (!std::isfinite(sec)) return 0;
+  long long ms = std::llround(sec * 1000.0);
+  if (ms < 0) return 0;
+  if (ms > kMaxTimelineMs) return kMaxTimelineMs;
+  return static_cast<int>(ms);
 }
 
 static std::string StripComments(const std::string& src) {
@@ -1644,17 +1798,79 @@ float CssSubParser::ResolveSvgLayer(const SvgCue& svgCue, const std::unordered_m
   return 2.0f;
 }
 
-std::string CssSubParser::CompileStyleToSvgMarkup(const StyleRule& style) {
-  if (style.svgShape.empty() || style.svgShape == "none") return "";
+std::string CssSubParser::SanitizeCssColor(const std::string& raw, const std::string& fallback, bool allowNone) {
+  std::string clean = StripOuterQuotes(raw);
+  std::string lower = ToLowerCopy(clean);
+  if (lower.empty()) return fallback;
+  if (allowNone && lower == "none") return "none";
+  if (lower == "transparent" || lower == "black" || lower == "white" ||
+      lower == "red" || lower == "blue" || lower == "yellow" ||
+      lower == "green" || lower == "cyan" || lower == "orange") {
+    return lower;
+  }
+  if (clean[0] == '#') {
+    size_t hexLen = clean.size() - 1;
+    bool allHex = (hexLen == 3 || hexLen == 4 || hexLen == 6 || hexLen == 8);
+    for (size_t i = 1; i < clean.size() && allHex; ++i) {
+      if (!std::isxdigit(static_cast<unsigned char>(clean[i]))) allHex = false;
+    }
+    if (allHex) return clean;
+  }
+  return fallback;
+}
 
-  int w = std::max(16, static_cast<int>(std::lround(style.svgWidth.value_or(140.0f))));
-  int h = std::max(16, static_cast<int>(std::lround(style.svgHeight.value_or(140.0f))));
-  std::string vb = !style.svgViewBox.empty()
-    ? style.svgViewBox
-    : ("0 0 " + std::to_string(w) + " " + std::to_string(h));
-  std::string fill = !style.svgFill.empty() ? style.svgFill : "#D9381E";
-  std::string stroke = !style.svgStroke.empty() ? style.svgStroke : "none";
+bool CssSubParser::IsValidSvgPathData(const std::string& d) {
+  std::string t = TrimCopy(d);
+  if (t.empty()) return false;
+  char first = static_cast<char>(std::toupper(static_cast<unsigned char>(t[0])));
+  if (first != 'M') return false;
+  int numCount = 0;
+  for (size_t i = 0; i < t.size(); ++i) {
+    unsigned char ch = static_cast<unsigned char>(t[i]);
+    if (std::isspace(ch) || ch == ',' || ch == '.' || ch == '-' || ch == '+') continue;
+    if (std::isdigit(ch)) { ++numCount; continue; }
+    char up = static_cast<char>(std::toupper(ch));
+    if (std::string("MLHVCSQTAZ").find(up) != std::string::npos) continue;
+    return false;
+  }
+  return numCount >= 2;
+}
 
+bool CssSubParser::IsValidSvgPoints(const std::string& pts) {
+  std::string t = TrimCopy(pts);
+  if (t.empty()) return false;
+  for (char& ch : t) {
+    if (ch == ',') ch = ' ';
+  }
+  std::istringstream ss(t);
+  std::string tok;
+  int count = 0;
+  while (ss >> tok) {
+    double v = 0.0;
+    if (!ParseStrictDouble(tok, v)) return false;
+    ++count;
+  }
+  return count >= 6 && (count % 2 == 0);
+}
+
+bool CssSubParser::IsValidSvgViewBox(const std::string& vb) {
+  std::string t = TrimCopy(vb);
+  if (t.empty()) return false;
+  for (char& ch : t) {
+    if (ch == ',') ch = ' ';
+  }
+  std::istringstream ss(t);
+  std::string tok;
+  std::vector<double> nums;
+  while (ss >> tok) {
+    double v = 0.0;
+    if (!ParseStrictDouble(tok, v)) return false;
+    nums.push_back(v);
+  }
+  return nums.size() == 4 && nums[2] > 0.0 && nums[3] > 0.0;
+}
+
+static std::string BuildSvgPaintAttrs(const StyleRule& style, const std::string& fill, const std::string& stroke) {
   std::ostringstream paint;
   paint << "fill=\\"" << fill << "\\"";
   if (style.svgFillOpacity.has_value()) {
@@ -1667,44 +1883,73 @@ std::string CssSubParser::CompileStyleToSvgMarkup(const StyleRule& style) {
   if (style.svgStrokeOpacity.has_value()) {
     paint << " stroke-opacity=\\"" << std::fixed << std::setprecision(2) << *style.svgStrokeOpacity << "\\"";
   }
+  return paint.str();
+}
+
+std::string CssSubParser::CompileFallbackRectSvgMarkup(
+    int w, int h, const std::string& fill, const std::string& stroke, const StyleRule& style) {
+  float sx = style.svgX.value_or(std::round(w * 0.12f));
+  float sy = style.svgY.value_or(std::round(h * 0.12f));
+  float rw = std::max(4.0f, static_cast<float>(w) - sx * 2.0f);
+  float rh = std::max(4.0f, static_cast<float>(h) - sy * 2.0f);
+  std::ostringstream svg;
+  svg << "<svg xmlns=\\"http://www.w3.org/2000/svg\\" width=\\"" << w << "\\" height=\\"" << h
+      << "\\" viewBox=\\"0 0 " << w << " " << h << "\\"><rect x=\\"" << sx << "\\" y=\\"" << sy
+      << "\\" width=\\"" << rw << "\\" height=\\"" << rh << "\\"";
+  if (style.svgRx.has_value()) svg << " rx=\\"" << *style.svgRx << "\\"";
+  if (style.svgRy.has_value()) svg << " ry=\\"" << *style.svgRy << "\\"";
+  svg << " " << BuildSvgPaintAttrs(style, fill, stroke) << " /></svg>";
+  return svg.str();
+}
+
+std::string CssSubParser::CompileStyleToSvgMarkup(const StyleRule& style) {
+  if (style.svgShape.empty() || style.svgShape == "none") return "";
+
+  int w = std::clamp(static_cast<int>(std::lround(style.svgWidth.value_or(140.0f))), 16, 1920);
+  int h = std::clamp(static_cast<int>(std::lround(style.svgHeight.value_or(140.0f))), 16, 1080);
+  std::string vb = (!style.svgViewBox.empty() && IsValidSvgViewBox(style.svgViewBox))
+    ? style.svgViewBox
+    : ("0 0 " + std::to_string(w) + " " + std::to_string(h));
+  std::string fill = SanitizeCssColor(style.svgFill, "#D9381E", true);
+  std::string stroke = SanitizeCssColor(style.svgStroke, "none", true);
+  std::string paintAttrs = BuildSvgPaintAttrs(style, fill, stroke);
 
   std::ostringstream inner;
   if (style.svgShape == "rect") {
-    float sx = style.svgX.value_or(std::round(w * 0.12f));
-    float sy = style.svgY.value_or(std::round(h * 0.12f));
-    float rw = std::max(4.0f, static_cast<float>(w) - sx * 2.0f);
-    float rh = std::max(4.0f, static_cast<float>(h) - sy * 2.0f);
-    inner << "<rect x=\\"" << sx << "\\" y=\\"" << sy << "\\" width=\\"" << rw << "\\" height=\\"" << rh << "\\"";
-    if (style.svgRx.has_value()) inner << " rx=\\"" << *style.svgRx << "\\"";
-    if (style.svgRy.has_value()) inner << " ry=\\"" << *style.svgRy << "\\"";
-    inner << " " << paint.str() << " />";
+    return CompileFallbackRectSvgMarkup(w, h, fill, stroke, style);
   } else if (style.svgShape == "circle") {
     float cx = style.svgCx.value_or(w * 0.5f);
     float cy = style.svgCy.value_or(h * 0.5f);
-    float r = style.svgR.value_or(std::min(w, h) * 0.38f);
-    inner << "<circle cx=\\"" << cx << "\\" cy=\\"" << cy << "\\" r=\\"" << r << "\\" " << paint.str() << " />";
+    float r = std::max(1.0f, style.svgR.value_or(std::min(w, h) * 0.38f));
+    inner << "<circle cx=\\"" << cx << "\\" cy=\\"" << cy << "\\" r=\\"" << r << "\\" " << paintAttrs << " />";
   } else if (style.svgShape == "ellipse") {
     float cx = style.svgCx.value_or(w * 0.5f);
     float cy = style.svgCy.value_or(h * 0.5f);
-    float rx = style.svgRx.value_or(w * 0.40f);
-    float ry = style.svgRy.value_or(h * 0.28f);
-    inner << "<ellipse cx=\\"" << cx << "\\" cy=\\"" << cy << "\\" rx=\\"" << rx << "\\" ry=\\"" << ry << "\\" " << paint.str() << " />";
+    float rx = std::max(1.0f, style.svgRx.value_or(w * 0.40f));
+    float ry = std::max(1.0f, style.svgRy.value_or(h * 0.28f));
+    inner << "<ellipse cx=\\"" << cx << "\\" cy=\\"" << cy << "\\" rx=\\"" << rx << "\\" ry=\\"" << ry << "\\" " << paintAttrs << " />";
   } else if (style.svgShape == "polygon") {
+    if (!style.svgPoints.empty() && !IsValidSvgPoints(style.svgPoints)) {
+      return CompileFallbackRectSvgMarkup(w, h, fill, stroke, style);
+    }
     std::string pts = !style.svgPoints.empty()
       ? style.svgPoints
       : (std::to_string(static_cast<int>(std::lround(w * 0.5f))) + "," + std::to_string(static_cast<int>(std::lround(h * 0.1f))) + " " +
          std::to_string(static_cast<int>(std::lround(w * 0.9f))) + "," + std::to_string(static_cast<int>(std::lround(h * 0.86f))) + " " +
          std::to_string(static_cast<int>(std::lround(w * 0.1f))) + "," + std::to_string(static_cast<int>(std::lround(h * 0.86f))));
-    inner << "<polygon points=\\"" << pts << "\\" " << paint.str() << " />";
+    inner << "<polygon points=\\"" << pts << "\\" " << paintAttrs << " />";
   } else if (style.svgShape == "path") {
+    if (!style.svgPath.empty() && !IsValidSvgPathData(style.svgPath)) {
+      return CompileFallbackRectSvgMarkup(w, h, fill, stroke, style);
+    }
     std::string d = !style.svgPath.empty()
       ? style.svgPath
       : ("M " + std::to_string(static_cast<int>(std::lround(w * 0.5f))) + " " + std::to_string(static_cast<int>(std::lround(h * 0.1f))) +
          " L " + std::to_string(static_cast<int>(std::lround(w * 0.9f))) + " " + std::to_string(static_cast<int>(std::lround(h * 0.88f))) +
          " L " + std::to_string(static_cast<int>(std::lround(w * 0.1f))) + " " + std::to_string(static_cast<int>(std::lround(h * 0.88f))) + " Z");
-    inner << "<path d=\\"" << d << "\\" " << paint.str() << " />";
+    inner << "<path d=\\"" << d << "\\" " << paintAttrs << " />";
   } else {
-    return "";
+    return CompileFallbackRectSvgMarkup(w, h, fill, stroke, style);
   }
 
   std::ostringstream svg;
@@ -1918,30 +2163,41 @@ static void ApplyCssProperty(StyleRule& rule, const std::string& k, std::string 
   if (k == "font-family") {
     v.erase(std::remove(v.begin(), v.end(), '\\''), v.end());
     v.erase(std::remove(v.begin(), v.end(), '"'), v.end());
-    if (!v.empty()) rule.fontFamily = v;
+    if (v == "DejaVuSans-Bold" || v == "DejaVuSans" || v == "DejaVuSerif-Bold" || v == "JetBrainsMono-Bold") {
+      rule.fontFamily = v;
+    } else if (!v.empty()) {
+      rule.fontFamily = "DejaVuSans-Bold";
+    }
   } else if (k == "font-size") {
     rule.fontSize = std::clamp(ParseFloatSafe(v, rule.fontSize), 16.0f, 180.0f);
   } else if (k == "letter-spacing") {
-    rule.letterSpacing = ParseFloatSafe(v, rule.letterSpacing);
+    rule.letterSpacing = std::clamp(ParseFloatSafe(v, rule.letterSpacing), -10.0f, 40.0f);
   } else if (k == "color") {
-    rule.color = v;
+    rule.color = CssSubParser::SanitizeCssColor(v, rule.color, false);
   } else if (k == "karaoke-color") {
-    rule.karaokeColor = v;
+    rule.karaokeColor = CssSubParser::SanitizeCssColor(v, rule.karaokeColor, false);
   } else if (k == "outline-color") {
-    rule.outlineColor = v;
+    rule.outlineColor = CssSubParser::SanitizeCssColor(v, rule.outlineColor, false);
   } else if (k == "outline-width") {
     rule.outlineWidth = std::clamp(ParseFloatSafe(v, rule.outlineWidth), 0.0f, 10.0f);
   } else if (k == "shadow-offset") {
     std::istringstream ss(v);
     std::string p1, p2;
     if (ss >> p1 >> p2) {
-      rule.shadowOffsetX = ParseFloatSafe(p1, rule.shadowOffsetX);
-      rule.shadowOffsetY = ParseFloatSafe(p2, rule.shadowOffsetY);
+      rule.shadowOffsetX = std::clamp(ParseFloatSafe(p1, rule.shadowOffsetX), -32.0f, 32.0f);
+      rule.shadowOffsetY = std::clamp(ParseFloatSafe(p2, rule.shadowOffsetY), -32.0f, 32.0f);
     }
   } else if (k == "shadow-color") {
-    rule.shadowColor = v;
+    rule.shadowColor = CssSubParser::SanitizeCssColor(v, rule.shadowColor, false);
   } else if (k == "effect") {
-    rule.effect = ToLowerCopy(TrimCopy(v));
+    std::string cleanEff = ToLowerCopy(StripOuterQuotes(v));
+    if (cleanEff == "wipe-glow" || cleanEff == "kinetic-wave" || cleanEff == "elastic-pop" ||
+        cleanEff == "chromatic-split" || cleanEff == "bauhaus-slide" ||
+        cleanEff == "svg-rotate" || cleanEff == "svg-swing") {
+      rule.effect = cleanEff;
+    } else {
+      rule.effect = "wipe-glow";
+    }
   } else if (k == "effect-intensity") {
     rule.effectIntensity = std::clamp(ParseFloatSafe(v, rule.effectIntensity), 0.0f, 3.0f);
   } else if (k == "effect-speed") {
@@ -1951,7 +2207,7 @@ static void ApplyCssProperty(StyleRule& rule, const std::string& k, std::string 
   } else if (k == "bottom-margin") {
     rule.bottomMargin = std::clamp(ParseFloatSafe(v, rule.bottomMargin), 20.0f, 800.0f);
   } else if (k == "layer" || k == "z-index") {
-    if (auto n = ParseOptionalFloat(v)) rule.layer = *n;
+    if (auto n = ParseOptionalFloat(v)) rule.layer = std::clamp(*n, -1000.0f, 1000.0f);
   } else if (k == "left" || k == "pos-x") {
     if (auto pos = ParseNormalizedScreenPos(v, 1920.0f)) rule.x = *pos;
   } else if (k == "top" || k == "pos-y") {
@@ -1961,6 +2217,8 @@ static void ApplyCssProperty(StyleRule& rule, const std::string& k, std::string 
     if (clean == "none" || clean == "rect" || clean == "circle" ||
         clean == "ellipse" || clean == "polygon" || clean == "path") {
       rule.svgShape = clean;
+    } else if (!clean.empty()) {
+      rule.svgShape = "rect";
     }
   } else if (k == "view-box" || k == "viewbox") {
     rule.svgViewBox = StripOuterQuotes(v);
@@ -2003,11 +2261,11 @@ static void ApplyCssProperty(StyleRule& rule, const std::string& k, std::string 
   } else if (k == "d" || k == "path") {
     rule.svgPath = StripOuterQuotes(v);
   } else if (k == "fill") {
-    rule.svgFill = StripOuterQuotes(v);
+    rule.svgFill = CssSubParser::SanitizeCssColor(v, "#D9381E", true);
   } else if (k == "fill-opacity") {
     if (auto n = ParseOptionalFloat(v)) rule.svgFillOpacity = std::clamp(*n, 0.0f, 1.0f);
   } else if (k == "stroke") {
-    rule.svgStroke = StripOuterQuotes(v);
+    rule.svgStroke = CssSubParser::SanitizeCssColor(v, "none", true);
   } else if (k == "stroke-width") {
     if (auto n = ParseOptionalFloat(v)) rule.svgStrokeWidth = std::clamp(*n, 0.0f, 64.0f);
   } else if (k == "stroke-opacity") {
@@ -2261,7 +2519,7 @@ bool CssSubParser::SaveToFile(const std::string& path, const CssSubDocument& doc
   std::ofstream out(path);
   if (!out) return false;
 
-  out << "/* csSub HTML-like Subtitle & Karaoke Format (.csssub) */\\n"
+  out << "/* csSub HTML-like Subtitle & Karaoke Format (.cssub) */\\n"
       << "<doctype csSub>\\n"
       << "<meta charset=utf-8>\\n\\n"
       << "<body>\\n";
@@ -2664,11 +2922,31 @@ GlyphAnimState EvaluateGlyphAnim(
 }
 
 std::array<float, 4> HexToRgba(const std::string& hex, float defaultAlpha = 1.0f) {
+  std::string lower;
+  lower.reserve(hex.size());
+  for (char c : hex) {
+    if (!std::isspace(static_cast<unsigned char>(c))) {
+      lower.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+    }
+  }
+  if (lower == "black") return { 0.0f, 0.0f, 0.0f, defaultAlpha };
+  if (lower == "white") return { 1.0f, 1.0f, 1.0f, defaultAlpha };
+  if (lower == "red") return { 1.0f, 0.0f, 0.0f, defaultAlpha };
+  if (lower == "blue") return { 0.0f, 0.0f, 1.0f, defaultAlpha };
+  if (lower == "yellow") return { 1.0f, 1.0f, 0.0f, defaultAlpha };
+  if (lower == "transparent" || lower == "none") return { 0.0f, 0.0f, 0.0f, 0.0f };
+
   std::string clean;
   clean.reserve(hex.size());
   for (char c : hex) {
     if (c != '#' && c != ' ') clean.push_back(c);
   }
+  auto isAllHex = [](const std::string& s) {
+    return !s.empty() && std::all_of(s.begin(), s.end(), [](unsigned char ch) {
+      return std::isxdigit(ch) != 0;
+    });
+  };
+  if (!isAllHex(clean)) return { 1.0f, 1.0f, 1.0f, defaultAlpha };
   auto parseByte = [](const std::string& sub) -> float {
     return static_cast<float>(std::strtoul(sub.c_str(), nullptr, 16)) / 255.0f;
   };
@@ -2831,25 +3109,30 @@ void SubtitleRenderer::RenderFrame(int width, int height, double timeMs, int pat
         std::vector<uint8_t> rgba;
         int texW = 0;
         int texH = 0;
-        if (VectorOverlay::RasterizeSvgXml(xml, rgba, texW, texH)) {
-          CachedSvgCueTexture& entry = svgCueTextures_[svgCue.selector];
-          if (!entry.tex) {
-            glGenTextures(1, &entry.tex);
-            glBindTexture(GL_TEXTURE_2D, entry.tex);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-          }
-          glActiveTexture(GL_TEXTURE1);
-          glBindTexture(GL_TEXTURE_2D, entry.tex);
-          glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-          glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, texW, texH, 0,
-                       GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
-          entry.width = texW;
-          entry.height = texH;
-          entry.xml = std::move(xml);
+        if (!VectorOverlay::RasterizeSvgXml(xml, rgba, texW, texH)) {
+          VectorOverlay::BuildFallbackRectRgba(
+            static_cast<int>(std::lround(style.svgWidth.value_or(140.0f))),
+            static_cast<int>(std::lround(style.svgHeight.value_or(140.0f))),
+            rgba, texW, texH
+          );
         }
+        CachedSvgCueTexture& entry = svgCueTextures_[svgCue.selector];
+        if (!entry.tex) {
+          glGenTextures(1, &entry.tex);
+          glBindTexture(GL_TEXTURE_2D, entry.tex);
+          glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+          glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+          glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+          glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        }
+        glActiveTexture(GL_TEXTURE1);
+        glBindTexture(GL_TEXTURE_2D, entry.tex);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, texW, texH, 0,
+                     GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+        entry.width = texW;
+        entry.height = texH;
+        entry.xml = std::move(xml);
       }
     }
 
@@ -2889,8 +3172,8 @@ void SubtitleRenderer::RenderFrame(int width, int height, double timeMs, int pat
         style.effect, style.effectIntensity, style.effectSpeed
       );
 
-      float drawW = static_cast<float>(cacheIt->second.width) * scale * resScale;
-      float drawH = static_cast<float>(cacheIt->second.height) * scale * resScale;
+      float drawW = std::min(width * 0.9f, static_cast<float>(cacheIt->second.width) * scale * resScale);
+      float drawH = std::min(height * 0.9f, static_cast<float>(cacheIt->second.height) * scale * resScale);
       float drawX = cxNorm * static_cast<float>(width) - drawW * 0.5f;
       float drawY = cyNorm * static_cast<float>(height) - drawH * 0.5f;
 
@@ -2917,14 +3200,21 @@ void SubtitleRenderer::RenderFrame(int width, int height, double timeMs, int pat
     auto shaped = pipeline.ShapeCue(cue, style);
     if (shaped.empty()) continue;
 
-    float totalW = 0.0f;
-    for (const auto& sg : shaped) totalW += sg.xAdvance * resScale;
+    float rawTotalW = 0.0f;
+    for (const auto& sg : shaped) rawTotalW += sg.xAdvance * resScale;
+    float maxLineW = width * 0.92f;
+    float fitScale = (rawTotalW > maxLineW && rawTotalW > 0.0f) ? (maxLineW / rawTotalW) : 1.0f;
+    float totalW = rawTotalW * fitScale;
 
     float cursorX = (width - totalW) * 0.5f;
     if (style.align == "left") cursorX = width * 0.08f;
     else if (style.align == "right") cursorX = width * 0.92f - totalW;
+    cursorX = std::clamp(cursorX, width * 0.04f, std::max(width * 0.04f, width * 0.96f - totalW));
 
-    float baselineY = height - (style.bottomMargin + item.stackIdx * (style.fontSize * 1.35f)) * resScale;
+    float minBaselineY = style.fontSize * resScale * fitScale * 1.15f;
+    float rawBaselineY = height - (style.bottomMargin + item.stackIdx * (style.fontSize * 1.35f)) * resScale;
+    float baselineY = std::clamp(rawBaselineY, minBaselineY, std::max(minBaselineY, height - 16.0f * resScale));
+
     const float lineStartSec = static_cast<float>(cue.startMs) / 1000.0f;
     const float lineEndSec = static_cast<float>(cue.endMs) / 1000.0f;
 
@@ -2932,17 +3222,19 @@ void SubtitleRenderer::RenderFrame(int width, int height, double timeMs, int pat
     instances.reserve(std::min(shaped.size(), kMaxInstances) * 14);
     for (size_t i = 0; i < shaped.size() && (instances.size() / 14) < kMaxInstances; ++i) {
       const auto& sg = shaped[i];
-      const AtlasGlyph* g = pipeline.GetOrRasterizeGlyph(style.fontFamily, sg.glyphId, 64);
+      const AtlasGlyph* g = pipeline.GetOrRasterizeGlyph(
+        style.fontFamily, sg.glyphId, 64, sg.isMissingGlyph
+      );
       GlyphAnimState anim = EvaluateGlyphAnim(
         timeSec, i, sg.sylStartSec, sg.sylEndSec,
         lineStartSec, lineEndSec, style.effect,
         style.effectIntensity, style.effectSpeed
       );
 
-      if (g && g->width > 0 && g->height > 0) {
-        float scale = (style.fontSize * resScale) / 64.0f;
-        float x = cursorX + (sg.xOffset * resScale + g->bearingX * scale) + anim.dx * resScale;
-        float y = baselineY - (sg.yOffset * resScale + g->bearingY * scale) + anim.dy * resScale;
+      if (g && g->width > 0 && g->height > 0 && !sg.isWhitespace) {
+        float scale = (style.fontSize * resScale * fitScale) / 64.0f;
+        float x = cursorX + (sg.xOffset * resScale * fitScale + g->bearingX * scale) + anim.dx * resScale * fitScale;
+        float y = baselineY - (sg.yOffset * resScale * fitScale + g->bearingY * scale) + anim.dy * resScale * fitScale;
         instances.insert(instances.end(), {
           x, y, g->width * scale, g->height * scale,
           g->u0, g->v0, g->u1, g->v1,
@@ -2950,7 +3242,7 @@ void SubtitleRenderer::RenderFrame(int width, int height, double timeMs, int pat
           anim.rot, anim.scale
         });
       }
-      cursorX += sg.xAdvance * resScale;
+      cursorX += sg.xAdvance * resScale * fitScale;
     }
 
     if (!instances.empty()) {
@@ -3144,7 +3436,7 @@ void SeekbarEditor::HandleEvent(const SDL_Event& ev, SubtitleRenderer& renderer,
       float left = lastWindowW_ * 0.04f;
       float right = lastWindowW_ * 0.96f;
       float t = std::clamp((ev.motion.x - left) / std::max(1.0f, right - left), 0.0f, 1.0f);
-      currentTimeMs_ = t * durationMs_;
+      currentTimeMs_ = std::clamp(t * durationMs_, 0.0, durationMs_);
     }
     return;
   }
@@ -3161,7 +3453,7 @@ void SeekbarEditor::HandleEvent(const SDL_Event& ev, SubtitleRenderer& renderer,
     if (ev.button.y >= barTop && ev.button.y <= barBottom &&
         ev.button.x >= left && ev.button.x <= right) {
       float t = std::clamp((ev.button.x - left) / std::max(1.0f, right - left), 0.0f, 1.0f);
-      double clickMs = t * durationMs_;
+      double clickMs = std::clamp(t * durationMs_, 0.0, durationMs_);
       for (size_t i = 0; i < doc_.cues.size(); ++i) {
         if (clickMs >= doc_.cues[i].startMs && clickMs <= doc_.cues[i].endMs) {
           selectedCue_ = static_cast<int>(i);
@@ -3422,8 +3714,8 @@ void SeekbarEditor::RenderOverlayHud(int width, int height) {
       content: activeGlyphFragSrc,
     },
     {
-      path: 'assets/demo.csssub',
-      language: 'csssub',
+      path: 'assets/demo.cssub',
+      language: 'cssub',
       summary: 'Current CSS-like subtitle script from your active csSub studio session.',
       content: activeCssSubSource,
     },
@@ -3432,6 +3724,123 @@ void SeekbarEditor::RenderOverlayHud(int width, int height) {
       language: 'svg',
       summary: 'Active SVG vector overlay artwork rasterized by NanoSVG in C++ and Canvas2D in WebGL2.',
       content: vectorOverlay.svgSource,
+    },
+    {
+      path: 'tests/CssSubTests.cpp',
+      language: 'cpp',
+      summary: 'Headless CTest suite verifying parser resilience, timing clamps, layer sorting, SVG fallbacks, and complex-script slicing.',
+      content: `#include "parser/CssSubParser.hpp"
+#include <cassert>
+#include <cmath>
+#include <iostream>
+
+int main() {
+  // 1. Empty and malformed documents must parse safely without crashing
+  {
+    CssSubDocument emptyDoc = CssSubParser::Parse("");
+    assert(emptyDoc.cues.empty());
+    assert(emptyDoc.svgCues.empty());
+    assert(emptyDoc.styles.count("body") == 1);
+
+    CssSubDocument wsDoc = CssSubParser::Parse("   \\n\\t  ");
+    assert(wsDoc.cues.empty());
+    assert(wsDoc.svgCues.empty());
+  }
+
+  // 2. Negative, inverted, and out-of-range cue timings clamp cleanly
+  {
+    CssSubDocument doc = CssSubParser::Parse(R"(
+      <doctype csSub>
+      <body>
+        <span id="bad1">Inverted line
+          time = 00:05.000 -> 00:02.000
+        </span>
+        <span id="bad2">Negative dur
+          time = -00:03.000, -5
+        </span>
+      </body>
+    )");
+    assert(doc.cues.size() == 2);
+    assert(doc.cues[0].startMs == 5000);
+    assert(doc.cues[0].endMs >= doc.cues[0].startMs + 100);
+    assert(doc.cues[1].startMs >= 0);
+    assert(doc.cues[1].endMs >= doc.cues[1].startMs + 100);
+  }
+
+  // 3. Layer z-index defaults (text=1, svg=2) & explicit overrides
+  {
+    CssSubDocument doc = CssSubParser::Parse(R"(
+      <doctype csSub>
+      <body>
+        <span id="c1">Line</span>
+        <svg id="s1" class="front"></svg>
+        <svg id="s2" class="behind"></svg>
+      </body>
+      <styles>
+        .front { shape: rect; }
+        .behind { shape: circle; layer: 0; }
+      </styles>
+    )");
+    assert(doc.cues.size() == 1);
+    assert(doc.svgCues.size() == 2);
+    assert(std::fabs(CssSubParser::ResolveCueLayer(doc.cues[0], doc.styles) - 1.0f) < 0.001f);
+    assert(std::fabs(CssSubParser::ResolveSvgLayer(doc.svgCues[0], doc.styles) - 2.0f) < 0.001f);
+    assert(std::fabs(CssSubParser::ResolveSvgLayer(doc.svgCues[1], doc.styles) - 0.0f) < 0.001f);
+  }
+
+  // 4. Unsupported styles, invalid hex colors, and invalid SVG paths fall back cleanly
+  {
+    CssSubDocument doc = CssSubParser::Parse(R"(
+      <doctype csSub>
+      <body>
+        <span id="c1" class="weird">Text</span>
+        <svg id="s1" class="bad-path"></svg>
+        <svg id="s2" class="bad-poly"></svg>
+      </body>
+      <styles>
+        .weird {
+          font-family: NonExistentFont;
+          color: not-a-hex;
+          effect: unknown-sparkle;
+        }
+        .bad-path {
+          shape: path;
+          d: invalid-path-xyz;
+          fill: notacolor;
+        }
+        .bad-poly {
+          shape: polygon;
+          points: 10,20,oops;
+        }
+      </styles>
+    )");
+    const StyleRule& weird = doc.styles.at(".weird");
+    assert(weird.fontFamily == "DejaVuSans-Bold");
+    assert(weird.color == "#F4F2ED");
+    assert(weird.effect == "wipe-glow");
+
+    std::string fallbackPathSvg = CssSubParser::CompileStyleToSvgMarkup(doc.styles.at(".bad-path"));
+    assert(fallbackPathSvg.find("<rect ") != std::string::npos);
+    assert(fallbackPathSvg.find("#D9381E") != std::string::npos);
+
+    std::string fallbackPolySvg = CssSubParser::CompileStyleToSvgMarkup(doc.styles.at(".bad-poly"));
+    assert(fallbackPolySvg.find("<rect ") != std::string::npos);
+  }
+
+  // 5. Mixed Latin + RTL Arabic UTF-8 codepoint counting and syllable building
+  {
+    std::string mixed = "HarfBuzz \\xD9\\x85\\xD8\\xB1\\xD8\\xAD\\xD8\\xA8\\xD8\\xA7 WASM";
+    assert(CssSubParser::CountNonWhitespaceCodepoints(mixed) == 17);
+    auto syls = CssSubParser::BuildSyllablesFromCounts(mixed, {8, 5, 4}, {1.0, 1.1, 1.2}, 3300);
+    assert(syls.size() == 3);
+    assert(syls[0].relStartMs == 0 && syls[0].relEndMs == 1000);
+    assert(syls[2].relEndMs == 3300);
+  }
+
+  std::cout << "CssSubResilienceTests: ALL PASSED\\n";
+  return 0;
+}
+`,
     },
   ];
 }
