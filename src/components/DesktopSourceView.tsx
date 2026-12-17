@@ -5,22 +5,30 @@ import {
   generateCppSourceFiles,
 } from '../export/cppProjectGenerator';
 
-import type { ShaderUniformParams } from '../types/subtitle';
+import type { ShaderUniformParams, VectorOverlayConfig } from '../types/subtitle';
 
 interface DesktopSourceViewProps {
   cssSubSource: string;
   glyphFragSrc: string;
   shaderParams: ShaderUniformParams;
+  vectorOverlay: VectorOverlayConfig;
 }
 
 export const DesktopSourceView: React.FC<DesktopSourceViewProps> = ({
   cssSubSource,
   glyphFragSrc,
   shaderParams,
+  vectorOverlay,
 }) => {
   const files = useMemo(
-    () => generateCppSourceFiles(cssSubSource, glyphFragSrc, shaderParams),
-    [cssSubSource, glyphFragSrc, shaderParams]
+    () =>
+      generateCppSourceFiles(
+        cssSubSource,
+        glyphFragSrc,
+        shaderParams,
+        vectorOverlay
+      ),
+    [cssSubSource, glyphFragSrc, shaderParams, vectorOverlay]
   );
   const [selectedPath, setSelectedPath] = useState(files[0].path);
   const [query, setQuery] = useState('');
@@ -50,18 +58,23 @@ export const DesktopSourceView: React.FC<DesktopSourceViewProps> = ({
       <div className="flex flex-wrap items-center justify-between gap-4 border border-[#18181B] bg-[#FFFFFF] px-5 py-4">
         <div className="space-y-1">
           <h1 className="font-display text-xl font-bold tracking-tight text-[#141413]">
-            Windows Desktop C++20 Source Bundle
+            Windows Desktop C++20 &amp; libcssub Source Bundle
           </h1>
           <p className="text-sm text-[#57534E]">
-            SDL3 OpenGL ES 3.0 · FriBidi · HarfBuzz · FreeType · CMake + vcpkg
-            manifest ({files.length} source files + bundled TTF fonts in ZIP)
+            SDL3 OpenGL ES 3.0 · FriBidi · HarfBuzz · FreeType · KissFFT · NanoSVG ·
+            CMake libcssub C ABI + vcpkg ({files.length} files + fonts in ZIP)
           </p>
         </div>
 
         <button
           type="button"
           onClick={() =>
-            downloadCppSourceZip(cssSubSource, glyphFragSrc, shaderParams)
+            downloadCppSourceZip(
+              cssSubSource,
+              glyphFragSrc,
+              shaderParams,
+              vectorOverlay
+            )
           }
           className="flex items-center gap-2 bg-[#D9381E] px-5 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-[#B82D16] whitespace-nowrap shrink-0"
         >

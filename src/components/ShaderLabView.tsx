@@ -1,7 +1,20 @@
-import React, { useState } from 'react';
-import { AlertTriangle, Check, Play, RotateCcw } from 'lucide-react';
+import React, { useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  Check,
+  Mic,
+  Play,
+  Radio,
+  RotateCcw,
+  Upload,
+} from 'lucide-react';
 import { SHADER_PRESETS } from '../shaders/glslShaders';
-import type { ShaderUniformParams } from '../types/subtitle';
+import { HotkeyLegendPanel } from './HotkeysReferenceView';
+import type {
+  AudioBandLevels,
+  AudioSourceMode,
+  ShaderUniformParams,
+} from '../types/subtitle';
 
 interface ShaderLabViewProps {
   activeFragSrc: string;
@@ -15,6 +28,10 @@ interface ShaderLabViewProps {
   currentTimeMs: number;
   durationMs: number;
   onSeek: (ms: number) => void;
+  audioMode: AudioSourceMode;
+  audioBands: AudioBandLevels;
+  onAudioModeChange: (mode: AudioSourceMode) => void;
+  onAudioFileSelect: (file: File) => void;
 }
 
 export const ShaderLabView: React.FC<ShaderLabViewProps> = ({
@@ -29,7 +46,12 @@ export const ShaderLabView: React.FC<ShaderLabViewProps> = ({
   currentTimeMs,
   durationMs,
   onSeek,
+  audioMode,
+  audioBands,
+  onAudioModeChange,
+  onAudioFileSelect,
 }) => {
+  const audioFileInputRef = useRef<HTMLInputElement | null>(null);
   const [draftSrc, setDraftSrc] = useState(activeFragSrc);
   const [selectedPresetId, setSelectedPresetId] = useState(
     () => SHADER_PRESETS.find((p) => p.fragSrc === activeFragSrc)?.id ?? ''
@@ -70,6 +92,73 @@ export const ShaderLabView: React.FC<ShaderLabViewProps> = ({
           <span className="font-mono text-xs text-[#141413] tabular-nums whitespace-nowrap shrink-0">
             {(currentTimeMs / 1000).toFixed(2)}s
           </span>
+        </div>
+
+        {/* Compact u_audioBands Source & Live Signal Strip */}
+        <div className="flex flex-wrap items-center justify-between gap-3 border border-[#18181B] bg-[#FFFFFF] px-4 py-2.5">
+          <div className="flex items-center gap-2">
+            <Radio className="h-3.5 w-3.5 text-[#D9381E]" />
+            <span className="font-mono text-xs font-semibold text-[#141413]">
+              u_audioBands
+            </span>
+            <div className="flex items-center border border-[#D1CBC0] bg-[#F4F2ED] p-0.5">
+              {(
+                [
+                  ['off', 'Off'],
+                  ['synth', 'Beat'],
+                  ['file', 'File'],
+                  ['mic', 'Mic'],
+                ] as [AudioSourceMode, string][]
+              ).map(([mode, label]) => (
+                <button
+                  key={mode}
+                  type="button"
+                  onClick={() => {
+                    if (mode === 'file') {
+                      audioFileInputRef.current?.click();
+                    } else {
+                      onAudioModeChange(mode);
+                    }
+                  }}
+                  className={`flex items-center gap-1 px-2 py-1 text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors ${
+                    audioMode === mode
+                      ? 'bg-[#141413] text-[#F4F2ED]'
+                      : 'text-[#57534E] hover:text-[#141413]'
+                  }`}
+                >
+                  {mode === 'file' && <Upload className="h-2.5 w-2.5" />}
+                  {mode === 'mic' && <Mic className="h-2.5 w-2.5" />}
+                  <span>{label}</span>
+                </button>
+              ))}
+            </div>
+            <input
+              ref={audioFileInputRef}
+              type="file"
+              accept="audio/*"
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (file) onAudioFileSelect(file);
+                e.target.value = '';
+              }}
+            />
+          </div>
+
+          <div className="flex items-center gap-3 font-mono text-[11px] tabular-nums">
+            <span className="text-[#D9381E]">
+              B {audioBands.bass.toFixed(2)}
+            </span>
+            <span className="text-[#1D4ED8]">
+              M {audioBands.mid.toFixed(2)}
+            </span>
+            <span className="text-[#D97706]">
+              T {audioBands.treble.toFixed(2)}
+            </span>
+            <span className="text-[#141413]">
+              RMS {audioBands.rms.toFixed(2)}
+            </span>
+          </div>
         </div>
 
         <section className="border border-[#18181B] bg-[#FFFFFF] p-4">
@@ -165,6 +254,8 @@ export const ShaderLabView: React.FC<ShaderLabViewProps> = ({
             </label>
           </div>
         </section>
+
+        <HotkeyLegendPanel />
       </div>
 
       {/* Right: Shader Preset Switcher + Live GLSL Fragment Editor */}

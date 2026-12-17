@@ -1,0 +1,15 @@
+/*this is a valid csSub file*/
+<doctype csSub>
+<meta charset= utf-8>
+
+/*lets use span for cue dialog*/
+<body>
+<span class="cue#001" style="protagonist">Oh no! im late for school
+	time = 00:05.00, 2.500 /*cue duration can use duration or timestamp with -> arrow*/
+	syllable=2 3 2 4 3 6 /*for karaoke purpose we can add optional syllable properties*/
+	syllabletime= 0.2 0.3 0.25 0.2 0.3 0.4 /*syllable time can be declared with duration*/
+</body>
+
+<styles>
+css style declaration
+<styles>

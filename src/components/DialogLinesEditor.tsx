@@ -1,24 +1,42 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
   ArrowRight,
   Copy,
+  Mic,
   Plus,
+  Radio,
   RotateCcw,
   Scissors,
   Trash2,
+  Upload,
+  Volume2,
+  VolumeX,
 } from 'lucide-react';
+import { DEFAULT_BAUHAUS_SVG } from '../engine/vectorOverlayRasterizer';
 import {
+  buildAutoWordSyllables,
+  buildSyllablesFromCounts,
+  countNonWhitespaceChars,
+  formatSyllableCounts,
+  formatSyllableTimes,
   formatTimestampMs,
-  parseKaraokeText,
   parseTimestampMs,
-  serializeKaraokeSyllables,
+  resolveCueLayer,
+  resolveSvgLayer,
 } from '../parser/cssSubParser';
 import type {
+  AudioBandLevels,
+  AudioSourceMode,
   CssSubDocument,
+  EffectId,
   ParseDiagnostic,
+  StyleRule,
   SubtitleCue,
+  SvgCue,
+  SvgShapeType,
+  VectorOverlayConfig,
 } from '../types/subtitle';
 
 interface DialogLinesEditorProps {
@@ -34,8 +52,26 @@ interface DialogLinesEditorProps {
   onAddCue: () => void;
   onDuplicateCue: (id: string) => void;
   onDeleteCue: (id: string) => void;
+  onAddSvgCue: () => void;
+  onUpdateSvgCue: (id: string, patch: Partial<SvgCue>) => void;
+  onDuplicateSvgCue: (id: string) => void;
+  onDeleteSvgCue: (id: string) => void;
+  onUpdateStyleRule: (selector: string, patch: Partial<StyleRule>) => void;
   onChangeCssSubSource: (src: string) => void;
   onResetDefault: () => void;
+  audioMode: AudioSourceMode;
+  audioBands: AudioBandLevels;
+  audioGain: number;
+  audioMonitor: boolean;
+  audioFileName: string | null;
+  audioError: string | null;
+  onAudioModeChange: (mode: AudioSourceMode) => void;
+  onAudioFileSelect: (file: File) => void;
+  onAudioGainChange: (gain: number) => void;
+  onToggleAudioMonitor: () => void;
+  vectorOverlay: VectorOverlayConfig;
+  svgError: string | null;
+  onVectorOverlayChange: (next: VectorOverlayConfig) => void;
 }
 
 export const DialogLinesEditor: React.FC<DialogLinesEditorProps> = ({
@@ -51,38 +87,93 @@ export const DialogLinesEditor: React.FC<DialogLinesEditorProps> = ({
   onAddCue,
   onDuplicateCue,
   onDeleteCue,
+  onAddSvgCue,
+  onUpdateSvgCue,
+  onDuplicateSvgCue,
+  onDeleteSvgCue,
+  onUpdateStyleRule,
   onChangeCssSubSource,
   onResetDefault,
+  audioMode,
+  audioBands,
+  audioGain,
+  audioMonitor,
+  audioFileName,
+  audioError,
+  onAudioModeChange,
+  onAudioFileSelect,
+  onAudioGainChange,
+  onToggleAudioMonitor,
+  vectorOverlay,
+  svgError,
+  onVectorOverlayChange,
 }) => {
-  const [tab, setTab] = useState<'lines' | 'code'>('lines');
+  const [tab, setTab] = useState<'lines' | 'code' | 'media'>('lines');
+  const audioFileInputRef = useRef<HTMLInputElement | null>(null);
+  const svgFileInputRef = useRef<HTMLInputElement | null>(null);
   const styleKeys = Object.keys(doc.styles);
   const selectedCue = doc.cues.find((c) => c.id === selectedCueId) ?? null;
+  const selectedSvgCue = !selectedCue
+    ? doc.svgCues.find((s) => s.id === selectedCueId) ?? null
+    : null;
+  const selectedSvgStyle = selectedSvgCue
+    ? doc.styles[selectedSvgCue.selector] ?? doc.styles.body
+    : null;
+  const totalTimelineCount = doc.cues.length + doc.svgCues.length;
+
+  const [sylCountDraft, setSylCountDraft] = useState('');
+  const [sylTimeDraft, setSylTimeDraft] = useState('');
+  const [editingCounts, setEditingCounts] = useState(false);
+  const [editingTimes, setEditingTimes] = useState(false);
+
+  const canonicalCounts = selectedCue
+    ? formatSyllableCounts(selectedCue.syllables)
+    : '';
+  const canonicalTimes = selectedCue
+    ? formatSyllableTimes(selectedCue.syllables)
+    : '';
+
+  useEffect(() => {
+    if (!editingCounts) setSylCountDraft(canonicalCounts);
+  }, [canonicalCounts, editingCounts, selectedCueId]);
+
+  useEffect(() => {
+    if (!editingTimes) setSylTimeDraft(canonicalTimes);
+  }, [canonicalTimes, editingTimes, selectedCueId]);
 
   const handleAutoSplitKaraoke = (cue: SubtitleCue) => {
-    const plain = cue.syllables.map((s) => s.text).join('').trim();
+    const plain = cue.rawText.trim();
     if (!plain) return;
-    const words = plain.split(/(\s+)/).filter((w) => w.length > 0);
-    // Group trailing space with word so visual spacing stays natural
-    const tokens: string[] = [];
-    for (let i = 0; i < words.length; i++) {
-      if (words[i].trim() === '' && tokens.length > 0) {
-        tokens[tokens.length - 1] += words[i];
-      } else {
-        tokens.push(words[i]);
-      }
-    }
-    const dur = Math.max(400, cue.endMs - cue.startMs);
-    const step = dur / Math.max(1, tokens.length);
-    const syllables = tokens.map((text, idx) => ({
-      id: `syl-${idx}`,
-      text,
-      relStartMs: Math.round(idx * step),
-      relEndMs: Math.round((idx + 1) * step),
-    }));
+    const syllables = buildAutoWordSyllables(plain, cue.endMs - cue.startMs);
     onUpdateCue(cue.id, {
+      rawText: plain,
       syllables,
-      rawText: serializeKaraokeSyllables(syllables),
     });
+  };
+
+  const applySyllableEdits = (
+    cue: SubtitleCue,
+    nextCountsRaw: string,
+    nextTimesRaw: string
+  ) => {
+    const counts = nextCountsRaw
+      .trim()
+      .split(/\s+/)
+      .map((s) => parseInt(s, 10))
+      .filter((n) => Number.isFinite(n) && n > 0);
+    const times = nextTimesRaw
+      .trim()
+      .split(/\s+/)
+      .map((s) => parseFloat(s))
+      .filter((n) => Number.isFinite(n) && n > 0);
+
+    const syllables = buildSyllablesFromCounts(
+      cue.rawText,
+      counts.length > 0 ? counts : null,
+      times.length > 0 ? times : null,
+      cue.endMs - cue.startMs
+    );
+    onUpdateCue(cue.id, { syllables });
   };
 
   return (
@@ -101,7 +192,7 @@ export const DialogLinesEditor: React.FC<DialogLinesEditorProps> = ({
                 : 'text-[#57534E] hover:text-[#141413]'
             }`}
           >
-            Dialog Lines ({doc.cues.length})
+            Dialog Lines ({totalTimelineCount})
           </button>
           <button
             type="button"
@@ -114,21 +205,45 @@ export const DialogLinesEditor: React.FC<DialogLinesEditorProps> = ({
                 : 'text-[#57534E] hover:text-[#141413]'
             }`}
           >
-            CSS Syntax (.csssub)
+            Source (.csssub)
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'media'}
+            onClick={() => setTab('media')}
+            className={`px-3 py-1.5 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+              tab === 'media'
+                ? 'bg-[#141413] text-[#F4F2ED]'
+                : 'text-[#57534E] hover:text-[#141413]'
+            }`}
+          >
+            Audio &amp; SVG
           </button>
         </div>
 
         {tab === 'lines' ? (
-          <button
-            type="button"
-            onClick={onAddCue}
-            className="flex items-center gap-1.5 bg-[#1D4ED8] px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#1E40AF] whitespace-nowrap shrink-0"
-            title="Insert new cue at playhead (Ctrl+Enter)"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            <span>Add Line</span>
-          </button>
-        ) : (
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={onAddSvgCue}
+              className="flex items-center gap-1 border border-[#141413] bg-[#EAB308] px-2.5 py-1.5 text-xs font-semibold text-[#141413] transition-colors hover:bg-[#D97706] whitespace-nowrap shrink-0"
+              title="Insert timed <svg> element at playhead"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>Add SVG</span>
+            </button>
+            <button
+              type="button"
+              onClick={onAddCue}
+              className="flex items-center gap-1.5 bg-[#1D4ED8] px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#1E40AF] whitespace-nowrap shrink-0"
+              title="Insert new cue at playhead (Ctrl+Enter)"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>Add Line</span>
+            </button>
+          </div>
+        ) : tab === 'code' ? (
           <button
             type="button"
             onClick={onResetDefault}
@@ -136,6 +251,25 @@ export const DialogLinesEditor: React.FC<DialogLinesEditorProps> = ({
           >
             <RotateCcw className="h-3.5 w-3.5" />
             <span>Reset Sample</span>
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={() =>
+              onVectorOverlayChange({
+                enabled: true,
+                svgSource: DEFAULT_BAUHAUS_SVG,
+                x: 0.5,
+                y: 0.87,
+                scale: 1.0,
+                opacity: 0.85,
+                audioScaleReact: 0.3,
+              })
+            }
+            className="flex items-center gap-1.5 border border-[#D1CBC0] bg-[#F4F2ED] px-3 py-1.5 text-xs font-medium text-[#141413] hover:border-[#141413] whitespace-nowrap shrink-0"
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+            <span>Reset SVG</span>
           </button>
         )}
       </div>
@@ -163,7 +297,7 @@ export const DialogLinesEditor: React.FC<DialogLinesEditorProps> = ({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <span className="font-mono text-xs font-semibold text-[#141413] tabular-nums">
-                    Active Cue
+                    {selectedCue.id}
                   </span>
                   <span className="text-xs text-[#57534E]" aria-hidden="true">
                     ·
@@ -182,6 +316,25 @@ export const DialogLinesEditor: React.FC<DialogLinesEditorProps> = ({
                       </option>
                     ))}
                   </select>
+                  <label className="flex items-center gap-1 border border-[#D1CBC0] bg-[#FFFFFF] px-1.5 py-0.5 text-[11px] text-[#57534E]">
+                    <span>L</span>
+                    <input
+                      type="number"
+                      step={1}
+                      min={-10}
+                      max={20}
+                      value={resolveCueLayer(selectedCue, doc.styles)}
+                      onChange={(e) => {
+                        const val = parseFloat(e.target.value);
+                        if (Number.isFinite(val)) {
+                          onUpdateStyleRule(selectedCue.selector, { layer: val });
+                        }
+                      }}
+                      className="w-9 bg-transparent font-mono text-xs text-[#141413] tabular-nums focus:outline-none"
+                      title="Text z-index layer (default: 1)"
+                      aria-label="Text layer depth"
+                    />
+                  </label>
                 </div>
 
                 <div className="flex items-center gap-1.5">
@@ -189,7 +342,7 @@ export const DialogLinesEditor: React.FC<DialogLinesEditorProps> = ({
                     type="button"
                     onClick={() => handleAutoSplitKaraoke(selectedCue)}
                     className="flex items-center gap-1 border border-[#D1CBC0] bg-[#FFFFFF] px-2.5 py-1 text-xs font-medium text-[#141413] hover:border-[#141413] whitespace-nowrap shrink-0"
-                    title="Auto-split words into even karaoke timing spans"
+                    title="Auto-split words with trailing spaces into karaoke syllable counts"
                   >
                     <Scissors className="h-3 w-3" />
                     <span>Auto Karaoke</span>
@@ -289,10 +442,10 @@ export const DialogLinesEditor: React.FC<DialogLinesEditorProps> = ({
                 </div>
               </div>
 
-              {/* Nudge & Karaoke Token Text Input */}
+              {/* Dialog Text & Nudge Row */}
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between text-[11px] text-[#57534E]">
-                  <span>Karaoke Span Markup ([start-&gt;end]Text)</span>
+                  <span>Cue Dialog Text</span>
                   <div className="flex items-center gap-1">
                     <button
                       type="button"
@@ -329,17 +482,331 @@ export const DialogLinesEditor: React.FC<DialogLinesEditorProps> = ({
                   value={selectedCue.rawText}
                   onChange={(e) => {
                     const nextRaw = e.target.value;
+                    const existingCounts = selectedCue.syllables.map((s) =>
+                      Math.max(1, countNonWhitespaceChars(s.text))
+                    );
+                    const existingTimes = selectedCue.syllables.map((s) =>
+                      Math.max(0.02, (s.relEndMs - s.relStartMs) / 1000)
+                    );
+                    const syllables = buildSyllablesFromCounts(
+                      nextRaw,
+                      existingCounts,
+                      existingTimes,
+                      selectedCue.endMs - selectedCue.startMs
+                    );
                     onUpdateCue(selectedCue.id, {
                       rawText: nextRaw,
-                      syllables: parseKaraokeText(
-                        nextRaw,
-                        selectedCue.endMs - selectedCue.startMs
-                      ),
+                      syllables,
                     });
                   }}
                   className="w-full resize-none border border-[#D1CBC0] bg-[#FFFFFF] p-2 font-mono text-xs leading-relaxed text-[#141413] focus:border-[#1D4ED8] focus:outline-none"
-                  aria-label="Karaoke span text"
+                  aria-label="Cue dialog text"
                 />
+              </div>
+
+              {/* Syllable Counts & Durations Row */}
+              <div className="grid grid-cols-2 gap-2">
+                <label className="space-y-1">
+                  <span className="block text-[11px] text-[#57534E]">
+                    syllable (char counts)
+                  </span>
+                  <input
+                    type="text"
+                    value={sylCountDraft}
+                    onFocus={() => setEditingCounts(true)}
+                    onBlur={() => setEditingCounts(false)}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setSylCountDraft(val);
+                      applySyllableEdits(selectedCue, val, sylTimeDraft);
+                    }}
+                    className="w-full border border-[#D1CBC0] bg-[#FFFFFF] px-2 py-1 font-mono text-xs text-[#141413] tabular-nums focus:border-[#1D4ED8] focus:outline-none"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="block text-[11px] text-[#57534E]">
+                    syllabletime (sec)
+                  </span>
+                  <input
+                    type="text"
+                    value={sylTimeDraft}
+                    onFocus={() => setEditingTimes(true)}
+                    onBlur={() => setEditingTimes(false)}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setSylTimeDraft(val);
+                      applySyllableEdits(selectedCue, sylCountDraft, val);
+                    }}
+                    className="w-full border border-[#D1CBC0] bg-[#FFFFFF] px-2 py-1 font-mono text-xs text-[#141413] tabular-nums focus:border-[#1D4ED8] focus:outline-none"
+                  />
+                </label>
+              </div>
+            </div>
+          ) : selectedSvgCue && selectedSvgStyle ? (
+            /* Active <svg> Vector Cue Inspector */
+            <div
+              data-keep-selection="true"
+              className="space-y-3 bg-[#F4F2ED] p-4"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span className="bg-[#EAB308] px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#141413]">
+                    SVG
+                  </span>
+                  <span className="font-mono text-xs font-semibold text-[#141413] tabular-nums">
+                    {selectedSvgCue.id}
+                  </span>
+                  <select
+                    value={selectedSvgCue.selector}
+                    onChange={(e) =>
+                      onUpdateSvgCue(selectedSvgCue.id, { selector: e.target.value })
+                    }
+                    aria-label="SVG CSS style class"
+                    className="border border-[#D1CBC0] bg-[#FFFFFF] px-2 py-1 font-mono text-xs text-[#141413] focus:border-[#1D4ED8] focus:outline-none"
+                  >
+                    {styleKeys.map((k) => (
+                      <option key={k} value={k}>
+                        {k}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => onDuplicateSvgCue(selectedSvgCue.id)}
+                    className="flex h-7 w-7 items-center justify-center border border-[#D1CBC0] bg-[#FFFFFF] text-[#141413] hover:border-[#141413]"
+                    title="Duplicate SVG cue (Ctrl+D)"
+                    aria-label="Duplicate SVG cue"
+                  >
+                    <Copy className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onDeleteSvgCue(selectedSvgCue.id)}
+                    className="flex h-7 w-7 items-center justify-center border border-[#D1CBC0] bg-[#FFFFFF] text-[#D9381E] hover:border-[#D9381E]"
+                    title="Delete SVG cue"
+                    aria-label="Delete SVG cue"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+
+              {/* Timestamp Row */}
+              <div className="grid grid-cols-2 gap-2">
+                <div className="flex items-center gap-1 border border-[#D1CBC0] bg-[#FFFFFF] px-2 py-1">
+                  <span className="text-[11px] font-medium text-[#57534E]">In</span>
+                  <input
+                    type="text"
+                    value={formatTimestampMs(selectedSvgCue.startMs)}
+                    onChange={(e) => {
+                      const ms = parseTimestampMs(e.target.value);
+                      if (ms !== null) {
+                        onUpdateSvgCue(selectedSvgCue.id, {
+                          startMs: Math.min(ms, selectedSvgCue.endMs - 100),
+                        });
+                      }
+                    }}
+                    className="w-full bg-transparent font-mono text-xs text-[#141413] tabular-nums focus:outline-none"
+                    aria-label="SVG start timestamp"
+                  />
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdateSvgCue(selectedSvgCue.id, {
+                        startMs: Math.min(
+                          Math.round(currentTimeMs),
+                          selectedSvgCue.endMs - 100
+                        ),
+                      })
+                    }
+                    className="bg-[#EAE6DF] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#141413] hover:bg-[#D9381E] hover:text-white"
+                    title="Set Start to playhead ([)"
+                  >
+                    [
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-1 border border-[#D1CBC0] bg-[#FFFFFF] px-2 py-1">
+                  <span className="text-[11px] font-medium text-[#57534E]">Out</span>
+                  <input
+                    type="text"
+                    value={formatTimestampMs(selectedSvgCue.endMs)}
+                    onChange={(e) => {
+                      const ms = parseTimestampMs(e.target.value);
+                      if (ms !== null) {
+                        onUpdateSvgCue(selectedSvgCue.id, {
+                          endMs: Math.max(selectedSvgCue.startMs + 100, ms),
+                        });
+                      }
+                    }}
+                    className="w-full bg-transparent font-mono text-xs text-[#141413] tabular-nums focus:outline-none"
+                    aria-label="SVG end timestamp"
+                  />
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdateSvgCue(selectedSvgCue.id, {
+                        endMs: Math.max(
+                          selectedSvgCue.startMs + 100,
+                          Math.round(currentTimeMs)
+                        ),
+                      })
+                    }
+                    className="bg-[#EAE6DF] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#141413] hover:bg-[#D9381E] hover:text-white"
+                    title="Set End to playhead (])"
+                  >
+                    ]
+                  </button>
+                </div>
+              </div>
+
+              {/* Layer Depth + CSS SVG Shape + Effect Controls */}
+              <div className="grid grid-cols-3 gap-2">
+                <label className="space-y-1">
+                  <span className="block text-[11px] text-[#57534E]">
+                    layer (text=1)
+                  </span>
+                  <div className="flex items-center gap-1 border border-[#D1CBC0] bg-[#FFFFFF] px-2 py-1">
+                    <input
+                      type="number"
+                      step={1}
+                      min={-10}
+                      max={20}
+                      value={resolveSvgLayer(selectedSvgCue, doc.styles)}
+                      onChange={(e) => {
+                        const val = parseFloat(e.target.value);
+                        if (Number.isFinite(val)) {
+                          if (selectedSvgCue.layer !== undefined) {
+                            onUpdateSvgCue(selectedSvgCue.id, { layer: val });
+                          } else {
+                            onUpdateStyleRule(selectedSvgCue.selector, { layer: val });
+                          }
+                        }
+                      }}
+                      className="w-full bg-transparent font-mono text-xs text-[#141413] tabular-nums focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const cur = resolveSvgLayer(selectedSvgCue, doc.styles);
+                        const next = cur >= 2 ? 0 : 2;
+                        if (selectedSvgCue.layer !== undefined) {
+                          onUpdateSvgCue(selectedSvgCue.id, { layer: next });
+                        } else {
+                          onUpdateStyleRule(selectedSvgCue.selector, { layer: next });
+                        }
+                      }}
+                      className="bg-[#EAE6DF] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#141413] hover:bg-[#141413] hover:text-white"
+                      title="Toggle behind text (0) / front of text (2)"
+                    >
+                      {resolveSvgLayer(selectedSvgCue, doc.styles) < 1 ? 'Back' : 'Front'}
+                    </button>
+                  </div>
+                </label>
+
+                <label className="space-y-1">
+                  <span className="block text-[11px] text-[#57534E]">CSS shape</span>
+                  <select
+                    value={selectedSvgStyle.svgShape ?? 'rect'}
+                    onChange={(e) =>
+                      onUpdateStyleRule(selectedSvgCue.selector, {
+                        svgShape: e.target.value as SvgShapeType,
+                      })
+                    }
+                    className="w-full border border-[#D1CBC0] bg-[#FFFFFF] px-2 py-1 font-mono text-xs text-[#141413] focus:border-[#1D4ED8] focus:outline-none"
+                  >
+                    <option value="rect">rect</option>
+                    <option value="circle">circle</option>
+                    <option value="ellipse">ellipse</option>
+                    <option value="polygon">polygon</option>
+                    <option value="path">path</option>
+                  </select>
+                </label>
+
+                <label className="space-y-1">
+                  <span className="block text-[11px] text-[#57534E]">Effect</span>
+                  <select
+                    value={selectedSvgStyle.effect}
+                    onChange={(e) =>
+                      onUpdateStyleRule(selectedSvgCue.selector, {
+                        effect: e.target.value as EffectId,
+                      })
+                    }
+                    className="w-full border border-[#D1CBC0] bg-[#FFFFFF] px-2 py-1 font-mono text-xs text-[#141413] focus:border-[#1D4ED8] focus:outline-none"
+                  >
+                    <option value="svg-rotate">svg-rotate</option>
+                    <option value="svg-swing">svg-swing</option>
+                    <option value="wipe-glow">static (none)</option>
+                  </select>
+                </label>
+              </div>
+
+              <div className="grid grid-cols-4 gap-2">
+                <label className="space-y-1">
+                  <span className="block text-[11px] text-[#57534E]">fill</span>
+                  <input
+                    type="text"
+                    value={selectedSvgStyle.svgFill ?? '#EAB308'}
+                    onChange={(e) =>
+                      onUpdateStyleRule(selectedSvgCue.selector, {
+                        svgFill: e.target.value,
+                      })
+                    }
+                    className="w-full border border-[#D1CBC0] bg-[#FFFFFF] px-2 py-1 font-mono text-xs text-[#141413] focus:border-[#1D4ED8] focus:outline-none"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="block text-[11px] text-[#57534E]">stroke</span>
+                  <input
+                    type="text"
+                    value={selectedSvgStyle.svgStroke ?? '#141413'}
+                    onChange={(e) =>
+                      onUpdateStyleRule(selectedSvgCue.selector, {
+                        svgStroke: e.target.value,
+                      })
+                    }
+                    className="w-full border border-[#D1CBC0] bg-[#FFFFFF] px-2 py-1 font-mono text-xs text-[#141413] focus:border-[#1D4ED8] focus:outline-none"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="block text-[11px] text-[#57534E]">left (%)</span>
+                  <input
+                    type="number"
+                    min={2}
+                    max={98}
+                    value={Math.round((selectedSvgStyle.x ?? 0.5) * 100)}
+                    onChange={(e) => {
+                      const pct = parseFloat(e.target.value);
+                      if (Number.isFinite(pct)) {
+                        onUpdateStyleRule(selectedSvgCue.selector, {
+                          x: Math.max(0.02, Math.min(0.98, pct / 100)),
+                        });
+                      }
+                    }}
+                    className="w-full border border-[#D1CBC0] bg-[#FFFFFF] px-2 py-1 font-mono text-xs text-[#141413] tabular-nums focus:border-[#1D4ED8] focus:outline-none"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="block text-[11px] text-[#57534E]">top (%)</span>
+                  <input
+                    type="number"
+                    min={2}
+                    max={98}
+                    value={Math.round((selectedSvgStyle.y ?? 0.5) * 100)}
+                    onChange={(e) => {
+                      const pct = parseFloat(e.target.value);
+                      if (Number.isFinite(pct)) {
+                        onUpdateStyleRule(selectedSvgCue.selector, {
+                          y: Math.max(0.02, Math.min(0.98, pct / 100)),
+                        });
+                      }
+                    }}
+                    className="w-full border border-[#D1CBC0] bg-[#FFFFFF] px-2 py-1 font-mono text-xs text-[#141413] tabular-nums focus:border-[#1D4ED8] focus:outline-none"
+                  />
+                </label>
               </div>
             </div>
           ) : (
@@ -347,80 +814,475 @@ export const DialogLinesEditor: React.FC<DialogLinesEditorProps> = ({
               onClick={() => onDeselectCue()}
               className="bg-[#F4F2ED] px-4 py-5 text-center text-xs text-[#57534E]"
             >
-              No cue selected — click a dialog line below or on the timeline to
-              zoom its karaoke timings.
+              No cue selected — click a dialog line or &lt;svg&gt; cue below or on the timeline to
+              inspect.
             </div>
           )}
 
-          {/* Dense Dialog Lines List (empty area below rows deselects) */}
+          {/* Dense Chronological Dialog & SVG Cues List */}
           <div
             onClick={(e) => {
               if (e.target === e.currentTarget) {
                 onDeselectCue();
               }
             }}
-            className="max-h-[380px] flex-1 overflow-y-auto divide-y divide-[#E9E5DC]"
+            className="max-h-[340px] flex-1 overflow-y-auto divide-y divide-[#E9E5DC]"
           >
-            {doc.cues.map((cue, idx) => {
-              const isSelected = cue.id === selectedCue?.id;
-              const isActiveAtPlayhead =
-                currentTimeMs >= cue.startMs && currentTimeMs <= cue.endMs;
-              const style = doc.styles[cue.selector] ?? doc.styles.base;
+            {[
+              ...doc.cues.map((c) => ({ kind: 'span' as const, startMs: c.startMs, cue: c })),
+              ...doc.svgCues.map((s) => ({ kind: 'svg' as const, startMs: s.startMs, svg: s })),
+            ]
+              .sort((a, b) => a.startMs - b.startMs)
+              .map((entry, idx) => {
+                if (entry.kind === 'svg') {
+                  const svg = entry.svg;
+                  const isSelected = svg.id === selectedSvgCue?.id;
+                  const isActiveAtPlayhead =
+                    currentTimeMs >= svg.startMs && currentTimeMs <= svg.endMs;
+                  const style = doc.styles[svg.selector] ?? doc.styles.body;
+                  const layerVal = resolveSvgLayer(svg, doc.styles);
 
-              return (
-                <button
-                  key={cue.id}
-                  type="button"
-                  data-keep-selection="true"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onSelectCue(cue.id);
-                    onSeek(cue.startMs + 25);
-                  }}
-                  className={`flex w-full items-start justify-between gap-3 px-4 py-2.5 text-left transition-colors ${
-                    isSelected
-                      ? 'bg-[#EAE6DF]'
-                      : 'bg-[#FFFFFF] hover:bg-[#F4F2ED]'
-                  }`}
-                >
-                  <div className="min-w-0 flex-1 space-y-1">
-                    <div className="flex items-center gap-2 font-mono text-[11px] text-[#57534E] tabular-nums">
-                      <span className="font-semibold text-[#141413]">
-                        {String(idx + 1).padStart(2, '0')}
-                      </span>
-                      <span>
-                        {formatTimestampMs(cue.startMs)} →{' '}
-                        {formatTimestampMs(cue.endMs)}
-                      </span>
-                      <span aria-hidden="true">·</span>
-                      <span className="text-[#1D4ED8]">{cue.selector}</span>
-                      <span aria-hidden="true">·</span>
-                      <span>{style?.effect}</span>
+                  return (
+                    <button
+                      key={svg.id}
+                      type="button"
+                      data-keep-selection="true"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onSelectCue(svg.id);
+                        onSeek(svg.startMs + 25);
+                      }}
+                      className={`flex w-full items-start justify-between gap-3 px-4 py-2.5 text-left transition-colors ${
+                        isSelected
+                          ? 'bg-[#EAE6DF]'
+                          : 'bg-[#FFFFFF] hover:bg-[#F4F2ED]'
+                      }`}
+                    >
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex items-center gap-2 font-mono text-[11px] text-[#57534E] tabular-nums">
+                          <span className="font-semibold text-[#141413]">
+                            {String(idx + 1).padStart(2, '0')}
+                          </span>
+                          <span className="bg-[#FEF9C3] px-1 text-[10px] font-bold text-[#141413]">
+                            SVG
+                          </span>
+                          <span>
+                            {formatTimestampMs(svg.startMs)} →{' '}
+                            {formatTimestampMs(svg.endMs)}
+                          </span>
+                          <span aria-hidden="true">·</span>
+                          <span className="text-[#1D4ED8]">{svg.selector}</span>
+                          <span aria-hidden="true">·</span>
+                          <span>L{layerVal}</span>
+                          <span aria-hidden="true">·</span>
+                          <span>{style?.effect}</span>
+                        </div>
+                        <p className="truncate font-mono text-xs font-medium text-[#141413]">
+                          shape: {style?.svgShape ?? 'none'} · fill {style?.svgFill ?? '#D9381E'}
+                        </p>
+                      </div>
+
+                      {isActiveAtPlayhead && (
+                        <span className="mt-1 shrink-0 font-mono text-[10px] font-semibold uppercase tracking-wider text-[#D9381E]">
+                          Live
+                        </span>
+                      )}
+                    </button>
+                  );
+                }
+
+                const cue = entry.cue;
+                const isSelected = cue.id === selectedCue?.id;
+                const isActiveAtPlayhead =
+                  currentTimeMs >= cue.startMs && currentTimeMs <= cue.endMs;
+                const style = doc.styles[cue.selector] ?? doc.styles.body;
+                const layerVal = resolveCueLayer(cue, doc.styles);
+
+                return (
+                  <button
+                    key={cue.id}
+                    type="button"
+                    data-keep-selection="true"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onSelectCue(cue.id);
+                      onSeek(cue.startMs + 25);
+                    }}
+                    className={`flex w-full items-start justify-between gap-3 px-4 py-2.5 text-left transition-colors ${
+                      isSelected
+                        ? 'bg-[#EAE6DF]'
+                        : 'bg-[#FFFFFF] hover:bg-[#F4F2ED]'
+                    }`}
+                  >
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex items-center gap-2 font-mono text-[11px] text-[#57534E] tabular-nums">
+                        <span className="font-semibold text-[#141413]">
+                          {String(idx + 1).padStart(2, '0')}
+                        </span>
+                        <span>
+                          {formatTimestampMs(cue.startMs)} →{' '}
+                          {formatTimestampMs(cue.endMs)}
+                        </span>
+                        <span aria-hidden="true">·</span>
+                        <span className="text-[#1D4ED8]">{cue.selector}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>L{layerVal}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>{style?.effect}</span>
+                      </div>
+                      <p className="truncate text-sm font-medium text-[#141413]">
+                        {cue.syllables.map((s) => s.text).join('') || '(empty)'}
+                      </p>
                     </div>
-                    <p className="truncate text-sm font-medium text-[#141413]">
-                      {cue.syllables.map((s) => s.text).join('') || '(empty)'}
-                    </p>
-                  </div>
 
-                  {isActiveAtPlayhead && (
-                    <span className="mt-1 shrink-0 font-mono text-[10px] font-semibold uppercase tracking-wider text-[#D9381E]">
-                      Live
-                    </span>
-                  )}
-                </button>
-              );
-            })}
+                    {isActiveAtPlayhead && (
+                      <span className="mt-1 shrink-0 font-mono text-[10px] font-semibold uppercase tracking-wider text-[#D9381E]">
+                        Live
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
           </div>
         </div>
-      ) : (
+      ) : tab === 'code' ? (
         <div className="flex flex-1 flex-col">
           <textarea
             value={cssSubSource}
             onChange={(e) => onChangeCssSubSource(e.target.value)}
             spellCheck={false}
             className="h-[520px] w-full flex-1 resize-none bg-[#141413] p-4 font-mono text-xs leading-relaxed text-[#F4F2ED] focus:outline-none"
-            aria-label="CSS-like .csssub subtitle source editor"
+            aria-label="HTML/CSS .csssub subtitle source editor"
           />
+        </div>
+      ) : (
+        <div className="flex flex-1 flex-col divide-y divide-[#D1CBC0] overflow-y-auto">
+          {/* Audio Reactive Input & KissFFT Parity Metering */}
+          <div className="space-y-3 bg-[#F4F2ED] p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Radio className="h-4 w-4 text-[#D9381E]" />
+                <span className="font-display text-xs font-semibold text-[#141413]">
+                  Audio Input (u_audioBands · KissFFT C++ Parity)
+                </span>
+              </div>
+
+              <button
+                type="button"
+                onClick={onToggleAudioMonitor}
+                className="flex items-center gap-1 border border-[#D1CBC0] bg-[#FFFFFF] px-2 py-1 text-[11px] font-medium text-[#141413] hover:border-[#141413] whitespace-nowrap shrink-0"
+                title="Mute/unmute speaker monitor output while keeping FFT analysis active"
+              >
+                {audioMonitor ? (
+                  <Volume2 className="h-3.5 w-3.5 text-[#1D4ED8]" />
+                ) : (
+                  <VolumeX className="h-3.5 w-3.5 text-[#57534E]" />
+                )}
+                <span>{audioMonitor ? 'Monitor On' : 'Muted'}</span>
+              </button>
+            </div>
+
+            <div className="grid grid-cols-4 border border-[#D1CBC0] bg-[#FFFFFF] p-0.5">
+              {(
+                [
+                  ['off', 'Off'],
+                  ['synth', 'Test Beat'],
+                  ['file', 'Audio File'],
+                  ['mic', 'Mic'],
+                ] as [AudioSourceMode, string][]
+              ).map(([mode, label]) => (
+                <button
+                  key={mode}
+                  type="button"
+                  onClick={() => {
+                    if (mode === 'file') {
+                      audioFileInputRef.current?.click();
+                    } else {
+                      onAudioModeChange(mode);
+                    }
+                  }}
+                  className={`flex items-center justify-center gap-1 px-2 py-1.5 text-xs font-medium whitespace-nowrap transition-colors ${
+                    audioMode === mode
+                      ? 'bg-[#141413] text-[#F4F2ED]'
+                      : 'text-[#57534E] hover:text-[#141413]'
+                  }`}
+                >
+                  {mode === 'mic' && <Mic className="h-3 w-3" />}
+                  {mode === 'file' && <Upload className="h-3 w-3" />}
+                  <span>{label}</span>
+                </button>
+              ))}
+            </div>
+
+            <input
+              ref={audioFileInputRef}
+              type="file"
+              accept="audio/*"
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (file) onAudioFileSelect(file);
+                e.target.value = '';
+              }}
+            />
+
+            {audioFileName && audioMode === 'file' && (
+              <div className="truncate font-mono text-[11px] text-[#57534E]">
+                Playing: {audioFileName}
+              </div>
+            )}
+
+            {audioError && (
+              <div className="border border-[#D9381E]/40 bg-[#FEF2F2] px-2.5 py-1.5 text-[11px] text-[#991B1B]">
+                {audioError}
+              </div>
+            )}
+
+            <div className="grid grid-cols-4 gap-2">
+              {(
+                [
+                  ['Bass', audioBands.bass, '#D9381E'],
+                  ['Mid', audioBands.mid, '#1D4ED8'],
+                  ['Treble', audioBands.treble, '#D97706'],
+                  ['RMS', audioBands.rms, '#141413'],
+                ] as [string, number, string][]
+              ).map(([label, val, barColor]) => (
+                <div
+                  key={label}
+                  className="border border-[#D1CBC0] bg-[#FFFFFF] p-2"
+                >
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="font-medium text-[#57534E]">{label}</span>
+                    <span className="font-mono font-semibold text-[#141413] tabular-nums">
+                      {val.toFixed(2)}
+                    </span>
+                  </div>
+                  <div className="mt-1.5 h-1.5 w-full bg-[#EAE6DF]">
+                    <div
+                      className="h-full transition-all duration-75"
+                      style={{
+                        width: `${Math.min(100, Math.round(val * 100))}%`,
+                        backgroundColor: barColor,
+                      }}
+                    />
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <label className="block space-y-1">
+              <div className="flex justify-between text-xs">
+                <span className="font-medium text-[#141413]">
+                  Reactivity Gain
+                </span>
+                <span className="font-mono text-[#57534E] tabular-nums">
+                  {audioGain.toFixed(2)}x
+                </span>
+              </div>
+              <input
+                type="range"
+                min={0.2}
+                max={2.5}
+                step={0.05}
+                value={audioGain}
+                onChange={(e) => onAudioGainChange(parseFloat(e.target.value))}
+                className="w-full accent-[#D9381E]"
+              />
+            </label>
+          </div>
+
+          {/* NanoSVG Vector Overlay Authoring */}
+          <div className="flex flex-1 flex-col space-y-3 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-display text-xs font-semibold text-[#141413]">
+                SVG Vector Overlay (NanoSVG Pass 1.5)
+              </span>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => svgFileInputRef.current?.click()}
+                  className="flex items-center gap-1 border border-[#D1CBC0] bg-[#F4F2ED] px-2.5 py-1 text-xs font-medium text-[#141413] hover:border-[#141413] whitespace-nowrap shrink-0"
+                >
+                  <Upload className="h-3 w-3" />
+                  <span>Load .svg</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onVectorOverlayChange({
+                      ...vectorOverlay,
+                      enabled: !vectorOverlay.enabled,
+                    })
+                  }
+                  className={`border px-2.5 py-1 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                    vectorOverlay.enabled
+                      ? 'border-[#141413] bg-[#141413] text-[#F4F2ED]'
+                      : 'border-[#D1CBC0] bg-[#FFFFFF] text-[#57534E]'
+                  }`}
+                >
+                  {vectorOverlay.enabled ? 'Visible' : 'Hidden'}
+                </button>
+              </div>
+            </div>
+
+            <input
+              ref={svgFileInputRef}
+              type="file"
+              accept=".svg,image/svg+xml"
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (file) {
+                  void file.text().then((text) => {
+                    onVectorOverlayChange({
+                      ...vectorOverlay,
+                      enabled: true,
+                      svgSource: text,
+                    });
+                  });
+                }
+                e.target.value = '';
+              }}
+            />
+
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+              <label className="space-y-1">
+                <div className="flex justify-between text-[11px]">
+                  <span className="text-[#57534E]">Pos X</span>
+                  <span className="font-mono text-[#141413] tabular-nums">
+                    {vectorOverlay.x.toFixed(2)}
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0.05}
+                  max={0.95}
+                  step={0.01}
+                  value={vectorOverlay.x}
+                  onChange={(e) =>
+                    onVectorOverlayChange({
+                      ...vectorOverlay,
+                      x: parseFloat(e.target.value),
+                    })
+                  }
+                  className="w-full accent-[#1D4ED8]"
+                />
+              </label>
+
+              <label className="space-y-1">
+                <div className="flex justify-between text-[11px]">
+                  <span className="text-[#57534E]">Pos Y</span>
+                  <span className="font-mono text-[#141413] tabular-nums">
+                    {vectorOverlay.y.toFixed(2)}
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0.05}
+                  max={0.95}
+                  step={0.01}
+                  value={vectorOverlay.y}
+                  onChange={(e) =>
+                    onVectorOverlayChange({
+                      ...vectorOverlay,
+                      y: parseFloat(e.target.value),
+                    })
+                  }
+                  className="w-full accent-[#1D4ED8]"
+                />
+              </label>
+
+              <label className="space-y-1">
+                <div className="flex justify-between text-[11px]">
+                  <span className="text-[#57534E]">Scale</span>
+                  <span className="font-mono text-[#141413] tabular-nums">
+                    {vectorOverlay.scale.toFixed(2)}x
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0.2}
+                  max={2.2}
+                  step={0.05}
+                  value={vectorOverlay.scale}
+                  onChange={(e) =>
+                    onVectorOverlayChange({
+                      ...vectorOverlay,
+                      scale: parseFloat(e.target.value),
+                    })
+                  }
+                  className="w-full accent-[#141413]"
+                />
+              </label>
+
+              <label className="space-y-1">
+                <div className="flex justify-between text-[11px]">
+                  <span className="text-[#57534E]">Opacity</span>
+                  <span className="font-mono text-[#141413] tabular-nums">
+                    {vectorOverlay.opacity.toFixed(2)}
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0.05}
+                  max={1.0}
+                  step={0.05}
+                  value={vectorOverlay.opacity}
+                  onChange={(e) =>
+                    onVectorOverlayChange({
+                      ...vectorOverlay,
+                      opacity: parseFloat(e.target.value),
+                    })
+                  }
+                  className="w-full accent-[#141413]"
+                />
+              </label>
+
+              <label className="col-span-2 space-y-1 sm:col-span-2">
+                <div className="flex justify-between text-[11px]">
+                  <span className="text-[#57534E]">Bass Scale Pulse</span>
+                  <span className="font-mono text-[#141413] tabular-nums">
+                    {vectorOverlay.audioScaleReact.toFixed(2)}
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={1.5}
+                  step={0.05}
+                  value={vectorOverlay.audioScaleReact}
+                  onChange={(e) =>
+                    onVectorOverlayChange({
+                      ...vectorOverlay,
+                      audioScaleReact: parseFloat(e.target.value),
+                    })
+                  }
+                  className="w-full accent-[#D97706]"
+                />
+              </label>
+            </div>
+
+            {svgError && (
+              <div className="border border-[#D9381E]/40 bg-[#FEF2F2] px-2.5 py-1.5 text-[11px] text-[#991B1B]">
+                {svgError}
+              </div>
+            )}
+
+            <textarea
+              value={vectorOverlay.svgSource}
+              onChange={(e) =>
+                onVectorOverlayChange({
+                  ...vectorOverlay,
+                  svgSource: e.target.value,
+                })
+              }
+              spellCheck={false}
+              rows={8}
+              className="w-full flex-1 resize-none bg-[#141413] p-3 font-mono text-[11px] leading-relaxed text-[#F4F2ED] focus:outline-none"
+              aria-label="Inline SVG vector overlay markup"
+            />
+          </div>
         </div>
       )}
     </aside>

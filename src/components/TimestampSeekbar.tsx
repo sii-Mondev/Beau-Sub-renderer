@@ -9,7 +9,7 @@ import {
   X,
 } from 'lucide-react';
 import { formatTimestampMs } from '../parser/cssSubParser';
-import type { KaraokeSyllable, SubtitleCue } from '../types/subtitle';
+import type { KaraokeSyllable, SubtitleCue, SvgCue } from '../types/subtitle';
 
 interface TimestampSeekbarProps {
   currentTimeMs: number;
@@ -18,6 +18,7 @@ interface TimestampSeekbarProps {
   loopEnabled: boolean;
   playbackRate: number;
   cues: SubtitleCue[];
+  svgCues?: SvgCue[];
   selectedCueId: string | null;
   onSeek: (ms: number) => void;
   onTogglePlay: () => void;
@@ -29,11 +30,12 @@ interface TimestampSeekbarProps {
 }
 
 const SELECTOR_SWATCH: Record<string, string> = {
-  base: '#57534E',
+  body: '#57534E',
   '.bauhaus': '#D9381E',
   '.chorus': '#1D4ED8',
   '.elastic': '#D97706',
   '.chromatic': '#141413',
+  '.protagonist': '#1D4ED8',
 };
 
 export const TimestampSeekbar: React.FC<TimestampSeekbarProps> = ({
@@ -43,6 +45,7 @@ export const TimestampSeekbar: React.FC<TimestampSeekbarProps> = ({
   loopEnabled,
   playbackRate,
   cues,
+  svgCues = [],
   selectedCueId,
   onSeek,
   onTogglePlay,
@@ -57,9 +60,13 @@ export const TimestampSeekbar: React.FC<TimestampSeekbarProps> = ({
   const [draggingDividerIdx, setDraggingDividerIdx] = useState<number | null>(null);
 
   const selectedCue = cues.find((c) => c.id === selectedCueId) ?? null;
-  const viewStartMs = selectedCue ? selectedCue.startMs : 0;
-  const viewDurationMs = selectedCue
-    ? Math.max(100, selectedCue.endMs - selectedCue.startMs)
+  const selectedSvgCue = selectedCue
+    ? null
+    : svgCues.find((s) => s.id === selectedCueId) ?? null;
+  const activeSelection = selectedCue ?? selectedSvgCue;
+  const viewStartMs = activeSelection ? activeSelection.startMs : 0;
+  const viewDurationMs = activeSelection
+    ? Math.max(100, activeSelection.endMs - activeSelection.startMs)
     : Math.max(100, durationMs);
 
   const clientXToViewMs = useCallback(
@@ -143,7 +150,7 @@ export const TimestampSeekbar: React.FC<TimestampSeekbarProps> = ({
 
   // Ruler ticks adapted to zoom scope
   const ticks: number[] = [];
-  if (selectedCue) {
+  if (activeSelection) {
     const stepMs = viewDurationMs <= 2000 ? 250 : viewDurationMs <= 6000 ? 500 : 1000;
     for (let t = 0; t <= viewDurationMs; t += stepMs) {
       ticks.push(t);
@@ -166,10 +173,10 @@ export const TimestampSeekbar: React.FC<TimestampSeekbarProps> = ({
         <div className="flex items-center gap-2">
           <button
             type="button"
-            onClick={() => onSeek(selectedCue ? selectedCue.startMs : 0)}
+            onClick={() => onSeek(activeSelection ? activeSelection.startMs : 0)}
             className="flex h-9 w-9 items-center justify-center border border-[#D1CBC0] bg-[#F4F2ED] text-[#141413] transition-colors hover:border-[#141413] focus-visible:outline-2 focus-visible:outline-[#1D4ED8]"
-            title={selectedCue ? 'Jump to cue start' : 'Jump to timeline start'}
-            aria-label={selectedCue ? 'Jump to cue start' : 'Jump to timeline start'}
+            title={activeSelection ? 'Jump to cue start' : 'Jump to timeline start'}
+            aria-label={activeSelection ? 'Jump to cue start' : 'Jump to timeline start'}
           >
             <RotateCcw className="h-4 w-4" />
           </button>
@@ -258,18 +265,18 @@ export const TimestampSeekbar: React.FC<TimestampSeekbarProps> = ({
 
       {/* Scope Header Bar */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E9E5DC] bg-[#F4F2ED] px-4 py-1.5 text-xs">
-        {selectedCue ? (
+        {activeSelection ? (
           <>
             <div className="flex items-center gap-2 font-mono text-[#141413] tabular-nums">
               <span className="font-sans font-semibold text-[#1D4ED8]">
-                Selected Cue Grid
+                {selectedSvgCue ? 'Selected SVG Cue' : 'Selected Cue Grid'}
               </span>
               <span className="text-[#57534E]" aria-hidden="true">
                 ·
               </span>
               <span>
-                {formatTimestampMs(selectedCue.startMs)} →{' '}
-                {formatTimestampMs(selectedCue.endMs)}
+                {formatTimestampMs(activeSelection.startMs)} →{' '}
+                {formatTimestampMs(activeSelection.endMs)}
               </span>
               <span className="text-[#57534E]" aria-hidden="true">
                 ·
@@ -281,7 +288,9 @@ export const TimestampSeekbar: React.FC<TimestampSeekbarProps> = ({
 
             <div className="flex items-center gap-3">
               <span className="hidden text-[#57534E] sm:inline">
-                Drag syllable dividers to adjust timing
+                {selectedSvgCue
+                  ? 'Scrub active SVG animation progress'
+                  : 'Drag syllable dividers to adjust timing'}
               </span>
               <button
                 type="button"
@@ -304,10 +313,10 @@ export const TimestampSeekbar: React.FC<TimestampSeekbarProps> = ({
                 Full Timeline Overview
               </span>
               <span aria-hidden="true">·</span>
-              <span>Click a cue block to zoom its karaoke syllables</span>
+              <span>Click a text or SVG cue block to inspect</span>
             </div>
             <span className="font-mono text-[11px] text-[#57534E] tabular-nums">
-              {cues.length} cues
+              {cues.length} lines · {svgCues.length} svg
             </span>
           </>
         )}
@@ -325,14 +334,14 @@ export const TimestampSeekbar: React.FC<TimestampSeekbarProps> = ({
         <div
           ref={trackRef}
           onClick={(e) => {
-            if (e.target === e.currentTarget && selectedCue) {
+            if (e.target === e.currentTarget && activeSelection) {
               onDeselectCue();
             }
           }}
           role="slider"
           aria-label={
-            selectedCue
-              ? 'Selected cue karaoke syllable seekbar'
+            activeSelection
+              ? 'Selected cue seekbar'
               : 'Full timeline overview seekbar'
           }
           aria-valuemin={viewStartMs}
@@ -348,7 +357,7 @@ export const TimestampSeekbar: React.FC<TimestampSeekbarProps> = ({
               onDeselectCue();
             }}
             className="absolute inset-x-0 top-0 h-6 cursor-pointer border-b border-[#E9E5DC]"
-            title={selectedCue ? 'Click empty ruler to deselect cue' : undefined}
+            title={activeSelection ? 'Click empty ruler to deselect cue' : undefined}
           />
 
           {/* Time Ruler Grid Ticks */}
@@ -361,7 +370,7 @@ export const TimestampSeekbar: React.FC<TimestampSeekbarProps> = ({
                 className="pointer-events-none absolute inset-y-0 border-l border-[#E9E5DC]"
               >
                 <span className="ml-1 mt-0.5 block font-mono text-[10px] text-[#57534E] tabular-nums">
-                  {selectedCue ? `+${(t / 1000).toFixed(2)}s` : `${(t / 1000).toFixed(0)}s`}
+                  {activeSelection ? `+${(t / 1000).toFixed(2)}s` : `${(t / 1000).toFixed(0)}s`}
                 </span>
               </div>
             );
@@ -446,8 +455,28 @@ export const TimestampSeekbar: React.FC<TimestampSeekbarProps> = ({
                 })}
               </div>
             </div>
+          ) : selectedSvgCue ? (
+            /* ZOOMED SVG CUE MODE */
+            <div
+              data-keep-selection="true"
+              onPointerDown={handleTrackPointerDown}
+              onPointerMove={handleTrackPointerMove}
+              onPointerUp={handleTrackPointerUp}
+              onClick={(e) => e.stopPropagation()}
+              className="absolute inset-x-0 bottom-2.5 top-6 cursor-ew-resize border-y border-[#141413] bg-[#F4F2ED]"
+            >
+              <div className="h-1.5 w-full bg-[#EAB308]" />
+              <div className="flex h-[calc(100%-6px)] items-center justify-between px-3">
+                <span className="font-mono text-xs font-semibold text-[#141413]">
+                  &lt;svg&gt; {selectedSvgCue.id} · {selectedSvgCue.selector}
+                </span>
+                <span className="font-mono text-[11px] text-[#57534E] tabular-nums">
+                  {((Math.max(0, Math.min(viewDurationMs, currentTimeMs - selectedSvgCue.startMs)) / viewDurationMs) * 100).toFixed(0)}% progress
+                </span>
+              </div>
+            </div>
           ) : (
-            /* OVERVIEW MODE: All Cues Across Total Duration */
+            /* OVERVIEW MODE: All Text & SVG Cues Across Total Duration */
             <div
               onPointerDown={(e) => {
                 if (e.target === e.currentTarget) {
@@ -458,6 +487,7 @@ export const TimestampSeekbar: React.FC<TimestampSeekbarProps> = ({
               onPointerUp={handleTrackPointerUp}
               className="absolute inset-x-0 bottom-0 top-6 cursor-ew-resize"
             >
+              {/* Text Cues Lane (top two-thirds) */}
               {cues.map((cue) => {
                 const leftPct = (cue.startMs / viewDurationMs) * 100;
                 const widthPct = Math.max(
@@ -479,7 +509,9 @@ export const TimestampSeekbar: React.FC<TimestampSeekbarProps> = ({
                       onSeek(cue.startMs + 20);
                     }}
                     style={{ left: `${leftPct}%`, width: `${widthPct}%` }}
-                    className="absolute bottom-2.5 top-1 overflow-hidden border border-[#D1CBC0] bg-[#EAE6DF]/80 text-left transition-colors hover:border-[#141413]"
+                    className={`absolute top-1 overflow-hidden border border-[#D1CBC0] bg-[#EAE6DF]/80 text-left transition-colors hover:border-[#141413] ${
+                      svgCues.length > 0 ? 'bottom-7' : 'bottom-2.5'
+                    }`}
                     title={`${cue.selector}: ${cue.syllables.map((s) => s.text).join('')}`}
                   >
                     <div
@@ -503,6 +535,36 @@ export const TimestampSeekbar: React.FC<TimestampSeekbarProps> = ({
                         {cue.syllables.map((s) => s.text).join('')}
                       </span>
                     </div>
+                  </button>
+                );
+              })}
+
+              {/* SVG Vector Cues Sub-Lane (bottom strip) */}
+              {svgCues.map((svg) => {
+                const leftPct = (svg.startMs / viewDurationMs) * 100;
+                const widthPct = Math.max(
+                  0.8,
+                  ((svg.endMs - svg.startMs) / viewDurationMs) * 100
+                );
+                return (
+                  <button
+                    key={svg.id}
+                    type="button"
+                    data-keep-selection="true"
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onSelectCue(svg.id);
+                      onSeek(svg.startMs + 20);
+                    }}
+                    style={{ left: `${leftPct}%`, width: `${widthPct}%` }}
+                    className="absolute bottom-1 top-[calc(100%-24px)] flex items-center gap-1 overflow-hidden border border-[#141413]/40 bg-[#FEF9C3] px-1.5 text-left transition-colors hover:border-[#141413]"
+                    title={`<svg> ${svg.id} (${svg.selector})`}
+                  >
+                    <span className="h-2 w-2 shrink-0 bg-[#EAB308]" />
+                    <span className="truncate font-mono text-[10px] font-semibold text-[#141413]">
+                      {svg.selector}
+                    </span>
                   </button>
                 );
               })}

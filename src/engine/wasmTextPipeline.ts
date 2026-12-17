@@ -59,6 +59,8 @@ const EFFECT_MAP: Record<EffectId, number> = {
   'elastic-pop': 2,
   'chromatic-split': 3,
   'bauhaus-slide': 4,
+  'svg-rotate': 0,
+  'svg-swing': 0,
 };
 
 function isRtlChar(code: number): boolean {

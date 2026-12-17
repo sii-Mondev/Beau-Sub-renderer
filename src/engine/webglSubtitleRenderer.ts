@@ -1,13 +1,23 @@
 import {
+  evaluateSvgEffect,
+  resolveCueLayer,
+  resolveSvgLayer,
+} from '../parser/cssSubParser';
+import {
   BACKDROP_FRAG_SRC,
   BACKDROP_VERT_SRC,
   GLYPH_VERT_SRC,
+  OVERLAY_FRAG_SRC,
+  OVERLAY_VERT_SRC,
 } from '../shaders/glslShaders';
 import type {
+  AudioBandLevels,
   BackdropPattern,
   ShaderUniformParams,
   StyleRule,
   SubtitleCue,
+  SvgCue,
+  VectorOverlayConfig,
 } from '../types/subtitle';
 import type { WasmTextPipeline } from './wasmTextPipeline';
 
@@ -46,14 +56,28 @@ export interface ShaderCompileResult {
   error?: string;
 }
 
+interface CachedSvgTexture {
+  tex: WebGLTexture;
+  width: number;
+  height: number;
+  xml: string;
+}
+
 export class WebGLSubtitleRenderer {
   private gl: WebGL2RenderingContext;
   private backdropProg: WebGLProgram | null = null;
+  private overlayProg: WebGLProgram | null = null;
   private glyphProg: WebGLProgram | null = null;
   private emptyVao: WebGLVertexArrayObject | null = null;
+  private overlayVao: WebGLVertexArrayObject | null = null;
+  private overlayQuadVbo: WebGLBuffer | null = null;
   private glyphVao: WebGLVertexArrayObject | null = null;
   private instanceBuffer: WebGLBuffer | null = null;
   private atlasTex: WebGLTexture | null = null;
+  private overlayTex: WebGLTexture | null = null;
+  private overlayTexWidth = 0;
+  private overlayTexHeight = 0;
+  private svgCueTextures = new Map<string, CachedSvgTexture>();
   private uploadedAtlasVersion = -1;
   private maxInstances = 2048;
   private instanceData = new Float32Array(2048 * 14); // 14 floats per glyph instance
@@ -79,6 +103,12 @@ export class WebGLSubtitleRenderer {
     }
     this.backdropProg = backdropRes.program;
 
+    const overlayRes = this.buildProgram(OVERLAY_VERT_SRC, OVERLAY_FRAG_SRC);
+    if (!overlayRes.program) {
+      return { ok: false, error: overlayRes.error };
+    }
+    this.overlayProg = overlayRes.program;
+
     const glyphRes = this.updateGlyphShader(initialGlyphFragSrc);
     if (!glyphRes.ok) {
       return glyphRes;
@@ -102,19 +132,15 @@ export class WebGLSubtitleRenderer {
     gl.bufferData(gl.ARRAY_BUFFER, this.instanceData.byteLength, gl.DYNAMIC_DRAW);
 
     const stride = 14 * 4;
-    // loc 1: a_rect (vec4)
     gl.enableVertexAttribArray(1);
     gl.vertexAttribPointer(1, 4, gl.FLOAT, false, stride, 0);
     gl.vertexAttribDivisor(1, 1);
-    // loc 2: a_uvRect (vec4)
     gl.enableVertexAttribArray(2);
     gl.vertexAttribPointer(2, 4, gl.FLOAT, false, stride, 16);
     gl.vertexAttribDivisor(2, 1);
-    // loc 3: a_anim (vec4)
     gl.enableVertexAttribArray(3);
     gl.vertexAttribPointer(3, 4, gl.FLOAT, false, stride, 32);
     gl.vertexAttribDivisor(3, 1);
-    // loc 4: a_rotScale (vec2)
     gl.enableVertexAttribArray(4);
     gl.vertexAttribPointer(4, 2, gl.FLOAT, false, stride, 48);
     gl.vertexAttribDivisor(4, 1);
@@ -129,7 +155,107 @@ export class WebGLSubtitleRenderer {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
 
+    // Vector Overlay VAO + RGBA8 Texture
+    this.overlayVao = gl.createVertexArray();
+    gl.bindVertexArray(this.overlayVao);
+    this.overlayQuadVbo = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.overlayQuadVbo);
+    gl.bufferData(gl.ARRAY_BUFFER, quadVerts, gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+    gl.bindVertexArray(null);
+
+    this.overlayTex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, this.overlayTex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+
     return { ok: true };
+  }
+
+  public uploadOverlayBitmap(width: number, height: number, data: Uint8Array): void {
+    const gl = this.gl;
+    if (!this.overlayTex || width <= 0 || height <= 0) return;
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, this.overlayTex);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    gl.texImage2D(
+      gl.TEXTURE_2D,
+      0,
+      gl.RGBA8,
+      width,
+      height,
+      0,
+      gl.RGBA,
+      gl.UNSIGNED_BYTE,
+      data
+    );
+    this.overlayTexWidth = width;
+    this.overlayTexHeight = height;
+  }
+
+  public clearOverlayBitmap(): void {
+    this.overlayTexWidth = 0;
+    this.overlayTexHeight = 0;
+  }
+
+  public hasSvgCueTexture(selector: string, xml: string): boolean {
+    const existing = this.svgCueTextures.get(selector);
+    return existing !== undefined && existing.xml === xml;
+  }
+
+  public uploadSvgCueBitmap(
+    selector: string,
+    xml: string,
+    width: number,
+    height: number,
+    data: Uint8Array
+  ): void {
+    const gl = this.gl;
+    if (width <= 0 || height <= 0) return;
+
+    let entry = this.svgCueTextures.get(selector);
+    if (!entry) {
+      const tex = gl.createTexture();
+      if (!tex) return;
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      entry = { tex, width, height, xml };
+      this.svgCueTextures.set(selector, entry);
+    }
+
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, entry.tex);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    gl.texImage2D(
+      gl.TEXTURE_2D,
+      0,
+      gl.RGBA8,
+      width,
+      height,
+      0,
+      gl.RGBA,
+      gl.UNSIGNED_BYTE,
+      data
+    );
+    entry.width = width;
+    entry.height = height;
+    entry.xml = xml;
+  }
+
+  public pruneSvgCueTextures(validSelectors: Set<string>): void {
+    const gl = this.gl;
+    for (const [key, entry] of this.svgCueTextures.entries()) {
+      if (!validSelectors.has(key)) {
+        gl.deleteTexture(entry.tex);
+        this.svgCueTextures.delete(key);
+      }
+    }
   }
 
   public updateGlyphShader(fragSrc: string): ShaderCompileResult {
@@ -188,7 +314,8 @@ export class WebGLSubtitleRenderer {
     width: number,
     height: number,
     timeMs: number,
-    pattern: BackdropPattern
+    pattern: BackdropPattern,
+    audioBands: AudioBandLevels = { bass: 0, mid: 0, treble: 0, rms: 0 }
   ): void {
     const gl = this.gl;
     if (!this.backdropProg) return;
@@ -200,7 +327,47 @@ export class WebGLSubtitleRenderer {
       gl.getUniformLocation(this.backdropProg, 'u_pattern'),
       PATTERN_INDEX[pattern] ?? 0
     );
+    gl.uniform4f(
+      gl.getUniformLocation(this.backdropProg, 'u_audioBands'),
+      audioBands.bass,
+      audioBands.mid,
+      audioBands.treble,
+      audioBands.rms
+    );
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  }
+
+  private drawOverlayQuad(
+    tex: WebGLTexture,
+    width: number,
+    height: number,
+    drawX: number,
+    drawY: number,
+    drawW: number,
+    drawH: number,
+    opacity: number,
+    rotationRad: number
+  ): void {
+    const gl = this.gl;
+    if (!this.overlayProg || !this.overlayVao) return;
+
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.useProgram(this.overlayProg);
+    gl.bindVertexArray(this.overlayVao);
+    gl.uniform2f(gl.getUniformLocation(this.overlayProg, 'u_resolution'), width, height);
+    gl.uniform4f(
+      gl.getUniformLocation(this.overlayProg, 'u_overlayRect'),
+      drawX,
+      drawY,
+      drawW,
+      drawH
+    );
+    gl.uniform1f(gl.getUniformLocation(this.overlayProg, 'u_rotation'), rotationRad);
+    gl.uniform1i(gl.getUniformLocation(this.overlayProg, 'u_overlayTex'), 1);
+    gl.uniform1f(gl.getUniformLocation(this.overlayProg, 'u_opacity'), opacity);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    gl.bindVertexArray(null);
   }
 
   public renderFrame(
@@ -212,7 +379,13 @@ export class WebGLSubtitleRenderer {
     styles: Record<string, StyleRule>,
     pipeline: WasmTextPipeline,
     uniformParams: ShaderUniformParams,
-    debugTestBackdrop = true
+    debugTestBackdrop = true,
+    audioBands: AudioBandLevels = { bass: 0, mid: 0, treble: 0, rms: 0 },
+    vectorOverlay?: Pick<
+      VectorOverlayConfig,
+      'enabled' | 'x' | 'y' | 'scale' | 'opacity' | 'audioScaleReact'
+    >,
+    activeSvgCues: SvgCue[] = []
   ): { renderedGlyphs: number } {
     const gl = this.gl;
     if (gl.canvas.width !== width || gl.canvas.height !== height) {
@@ -224,35 +397,135 @@ export class WebGLSubtitleRenderer {
     gl.disable(gl.DEPTH_TEST);
     gl.disable(gl.BLEND);
 
-    // Optional Pass 1: Procedural Test Backdrop (disabled when compositing over decoded video)
+    // Optional Pass 1: Procedural Test Backdrop
     if (debugTestBackdrop) {
-      this.renderTestBackdrop(width, height, timeMs, pattern);
+      this.renderTestBackdrop(width, height, timeMs, pattern, audioBands);
     } else {
       gl.clearColor(0, 0, 0, 0);
       gl.clear(gl.COLOR_BUFFER_BIT);
     }
 
-    const glyphProg = this.glyphProg;
-    if (!pipeline.ready || !glyphProg || activeCues.length === 0) {
-      return { renderedGlyphs: 0 };
-    }
-
-    // Pass 2: Shape & Evaluate WASM Animation Kernel per active cue
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
 
-    let totalRendered = 0;
     const timeSec = timeMs / 1000;
-    const rasterPx = 64;
     const resScale = height / 1080;
 
-    // Stack multiple simultaneous cues cleanly upward
-    activeCues.forEach((cue, stackIdx) => {
-      const style = styles[cue.selector] ?? styles.base;
-      if (!style) return;
+    type DrawQueueItem =
+      | { kind: 'studio-overlay'; layer: number; order: number }
+      | { kind: 'text'; layer: number; order: number; cue: SubtitleCue; stackIdx: number }
+      | { kind: 'svg-cue'; layer: number; order: number; svgCue: SvgCue };
+
+    const drawQueue: DrawQueueItem[] = [];
+    let orderCounter = 0;
+
+    if (
+      vectorOverlay?.enabled &&
+      this.overlayTex &&
+      this.overlayTexWidth > 0 &&
+      this.overlayTexHeight > 0
+    ) {
+      drawQueue.push({
+        kind: 'studio-overlay',
+        layer: 0,
+        order: orderCounter++,
+      });
+    }
+
+    if (pipeline.ready && this.glyphProg) {
+      activeCues.forEach((cue, stackIdx) => {
+        drawQueue.push({
+          kind: 'text',
+          layer: resolveCueLayer(cue, styles),
+          order: orderCounter++,
+          cue,
+          stackIdx,
+        });
+      });
+    }
+
+    for (const svgCue of activeSvgCues) {
+      drawQueue.push({
+        kind: 'svg-cue',
+        layer: resolveSvgLayer(svgCue, styles),
+        order: orderCounter++,
+        svgCue,
+      });
+    }
+
+    // Unified z-index / layer ordering ascending (default: text=1, svg=2)
+    drawQueue.sort((a, b) => a.layer - b.layer || a.order - b.order);
+
+    let totalRendered = 0;
+    const rasterPx = 64;
+
+    for (const item of drawQueue) {
+      if (item.kind === 'studio-overlay') {
+        if (vectorOverlay && this.overlayTex) {
+          const reactiveBoost = 1 + audioBands.bass * vectorOverlay.audioScaleReact * 0.28;
+          const drawW = this.overlayTexWidth * vectorOverlay.scale * resScale * reactiveBoost;
+          const drawH = this.overlayTexHeight * vectorOverlay.scale * resScale * reactiveBoost;
+          const drawX = vectorOverlay.x * width - drawW * 0.5;
+          const drawY = vectorOverlay.y * height - drawH * 0.5;
+          this.drawOverlayQuad(
+            this.overlayTex,
+            width,
+            height,
+            drawX,
+            drawY,
+            drawW,
+            drawH,
+            vectorOverlay.opacity,
+            0
+          );
+        }
+        continue;
+      }
+
+      if (item.kind === 'svg-cue') {
+        const texEntry = this.svgCueTextures.get(item.svgCue.selector);
+        if (!texEntry) continue;
+        const style = styles[item.svgCue.selector] ?? styles.body;
+        const scale = style?.svgScale ?? 1.0;
+        const baseOpacity = style?.svgOpacity ?? 1.0;
+        const cxNorm = style?.x ?? 0.5;
+        const cyNorm = style?.y ?? 0.5;
+        const evalRes = evaluateSvgEffect(
+          timeMs,
+          item.svgCue.startMs,
+          item.svgCue.endMs,
+          style?.effect ?? 'svg-rotate',
+          style?.effectIntensity ?? 1.0,
+          style?.effectSpeed ?? 1.0
+        );
+        const drawW = texEntry.width * scale * resScale;
+        const drawH = texEntry.height * scale * resScale;
+        const drawX = cxNorm * width - drawW * 0.5;
+        const drawY = cyNorm * height - drawH * 0.5;
+
+        this.drawOverlayQuad(
+          texEntry.tex,
+          width,
+          height,
+          drawX,
+          drawY,
+          drawW,
+          drawH,
+          baseOpacity * evalRes.alpha,
+          evalRes.rotationRad
+        );
+        continue;
+      }
+
+      // Text cue rendering (SDF HarfBuzz / WASM instanced pass)
+      const glyphProg = this.glyphProg;
+      if (!glyphProg) continue;
+      const cue = item.cue;
+      const style = styles[cue.selector] ?? styles.body;
+      if (!style) continue;
 
       const shaped = pipeline.shapeCue(cue, style);
-      if (shaped.length === 0) return;
+      if (shaped.length === 0) continue;
 
       const scaledFontPx = style.fontSize * resScale;
       const glyphScale = scaledFontPx / rasterPx;
@@ -263,19 +536,19 @@ export class WebGLSubtitleRenderer {
       if (style.align === 'right') cursorX = width * 0.92 - totalWidth;
 
       const baselineY =
-        height - (style.bottomMargin + stackIdx * (style.fontSize * 1.35)) * resScale;
+        height - (style.bottomMargin + item.stackIdx * (style.fontSize * 1.35)) * resScale;
 
       let count = 0;
       for (let i = 0; i < shaped.length && count < this.maxInstances; i++) {
-        const item = shaped[i];
-        const glyph = pipeline.getOrRasterizeGlyph(style.fontFamily, item.glyphId, rasterPx);
+        const sg = shaped[i];
+        const glyph = pipeline.getOrRasterizeGlyph(style.fontFamily, sg.glyphId, rasterPx);
 
         const anim = pipeline.evaluateGlyphAnimationWasm(
           timeSec,
           i,
           shaped.length,
-          item.sylStartSec,
-          item.sylEndSec,
+          sg.sylStartSec,
+          sg.sylEndSec,
           cue.startMs / 1000,
           cue.endMs / 1000,
           style.effect,
@@ -284,8 +557,8 @@ export class WebGLSubtitleRenderer {
         );
 
         if (glyph && glyph.width > 0 && glyph.height > 0) {
-          const x = cursorX + (item.xOffset * resScale + glyph.bearingX * glyphScale) + anim.dx * resScale;
-          const y = baselineY - (item.yOffset * resScale + glyph.bearingY * glyphScale) + anim.dy * resScale;
+          const x = cursorX + (sg.xOffset * resScale + glyph.bearingX * glyphScale) + anim.dx * resScale;
+          const y = baselineY - (sg.yOffset * resScale + glyph.bearingY * glyphScale) + anim.dy * resScale;
           const w = glyph.width * glyphScale;
           const h = glyph.height * glyphScale;
 
@@ -310,12 +583,11 @@ export class WebGLSubtitleRenderer {
           count++;
         }
 
-        cursorX += item.xAdvance * resScale;
+        cursorX += sg.xAdvance * resScale;
       }
 
-      if (count === 0) return;
+      if (count === 0) continue;
 
-      // Upload atlas whenever this WebGL context's texture is behind pipeline version
       const atlas = pipeline.getAtlasTextureInfo();
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, this.atlasTex);
@@ -358,10 +630,7 @@ export class WebGLSubtitleRenderer {
       gl.uniform4f(gl.getUniformLocation(glyphProg, 'u_karaokeColor'), ...karCol);
       gl.uniform4f(gl.getUniformLocation(glyphProg, 'u_outlineColor'), ...outCol);
       gl.uniform4f(gl.getUniformLocation(glyphProg, 'u_shadowColor'), ...shCol);
-      gl.uniform1f(
-        gl.getUniformLocation(glyphProg, 'u_outlineWidth'),
-        style.outlineWidth
-      );
+      gl.uniform1f(gl.getUniformLocation(glyphProg, 'u_outlineWidth'), style.outlineWidth);
       gl.uniform1f(
         gl.getUniformLocation(glyphProg, 'u_outlineSoftness'),
         uniformParams.outlineSoftness
@@ -379,10 +648,18 @@ export class WebGLSubtitleRenderer {
         gl.getUniformLocation(glyphProg, 'u_chromaOffset'),
         uniformParams.chromaOffset
       );
+      gl.uniform4f(
+        gl.getUniformLocation(glyphProg, 'u_audioBands'),
+        audioBands.bass,
+        audioBands.mid,
+        audioBands.treble,
+        audioBands.rms
+      );
+      gl.uniform1f(gl.getUniformLocation(glyphProg, 'u_time'), timeSec);
 
       gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, count);
       totalRendered += count;
-    });
+    }
 
     gl.bindVertexArray(null);
     return { renderedGlyphs: totalRendered };
@@ -391,10 +668,18 @@ export class WebGLSubtitleRenderer {
   public dispose(): void {
     const gl = this.gl;
     if (this.backdropProg) gl.deleteProgram(this.backdropProg);
+    if (this.overlayProg) gl.deleteProgram(this.overlayProg);
     if (this.glyphProg) gl.deleteProgram(this.glyphProg);
     if (this.emptyVao) gl.deleteVertexArray(this.emptyVao);
+    if (this.overlayVao) gl.deleteVertexArray(this.overlayVao);
+    if (this.overlayQuadVbo) gl.deleteBuffer(this.overlayQuadVbo);
     if (this.glyphVao) gl.deleteVertexArray(this.glyphVao);
     if (this.instanceBuffer) gl.deleteBuffer(this.instanceBuffer);
     if (this.atlasTex) gl.deleteTexture(this.atlasTex);
+    if (this.overlayTex) gl.deleteTexture(this.overlayTex);
+    for (const entry of this.svgCueTextures.values()) {
+      gl.deleteTexture(entry.tex);
+    }
+    this.svgCueTextures.clear();
   }
 }

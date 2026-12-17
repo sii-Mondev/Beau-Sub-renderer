@@ -1,13 +1,19 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Monitor, Pause, Play } from 'lucide-react';
+import { rasterizeSvgToRgba } from '../engine/vectorOverlayRasterizer';
 import { WebGLSubtitleRenderer } from '../engine/webglSubtitleRenderer';
 import type { WasmTextPipeline } from '../engine/wasmTextPipeline';
-import { formatTimestampMs } from '../parser/cssSubParser';
+import {
+  compileCssRuleToSvgMarkup,
+  formatTimestampMs,
+} from '../parser/cssSubParser';
 import type {
+  AudioBandLevels,
   BackdropPattern,
   CssSubDocument,
   ResolutionPreset,
   ShaderUniformParams,
+  VectorOverlayConfig,
 } from '../types/subtitle';
 
 interface WebGLViewportProps {
@@ -30,6 +36,9 @@ interface WebGLViewportProps {
   glyphFragSrc: string;
   shaderParams: ShaderUniformParams;
   onShaderError: (err: string | null) => void;
+  audioBands: AudioBandLevels;
+  vectorOverlay: VectorOverlayConfig;
+  onSvgError?: (err: string | null) => void;
 }
 
 const PATTERNS: { id: BackdropPattern; label: string }[] = [
@@ -59,11 +68,15 @@ export const WebGLViewport: React.FC<WebGLViewportProps> = ({
   glyphFragSrc,
   shaderParams,
   onShaderError,
+  audioBands,
+  vectorOverlay,
+  onSvgError,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const rendererRef = useRef<WebGLSubtitleRenderer | null>(null);
   const hudTrackRef = useRef<HTMLDivElement | null>(null);
   const [glError, setGlError] = useState<string | null>(null);
+  const [svgUploadRev, setSvgUploadRev] = useState(0);
   const [glyphCount, setGlyphCount] = useState(0);
   const [debugBackdrop, setDebugBackdrop] = useState(true);
   const [stageHovered, setStageHovered] = useState(false);
@@ -121,7 +134,90 @@ export const WebGLViewport: React.FC<WebGLViewportProps> = ({
     }
   }, [glyphFragSrc, onShaderError]);
 
-  // Render active frame whenever time, document, pattern, resolution, or uniforms update
+  // Rasterize SVG overlay markup into RGBA8 GPU texture whenever source changes
+  useEffect(() => {
+    const renderer = rendererRef.current;
+    if (!renderer) return;
+    const src = vectorOverlay.svgSource.trim();
+    if (!src) {
+      renderer.clearOverlayBitmap();
+      onSvgError?.(null);
+      setSvgUploadRev((r) => r + 1);
+      return;
+    }
+
+    let cancelled = false;
+    rasterizeSvgToRgba(src)
+      .then((bmp) => {
+        if (cancelled) return;
+        renderer.uploadOverlayBitmap(bmp.width, bmp.height, bmp.data);
+        onSvgError?.(null);
+        setSvgUploadRev((r) => r + 1);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        renderer.clearOverlayBitmap();
+        onSvgError?.(
+          err instanceof Error ? err.message : 'Failed to rasterize SVG overlay'
+        );
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [vectorOverlay.svgSource, onSvgError]);
+
+  // Rasterize CSS-driven <svg> rules whenever document styles or svgCues change
+  useEffect(() => {
+    const renderer = rendererRef.current;
+    if (!renderer) return;
+
+    const neededSelectors = new Set<string>();
+    for (const svgCue of doc.svgCues) {
+      neededSelectors.add(svgCue.selector);
+    }
+    for (const [sel, rule] of Object.entries(doc.styles)) {
+      if (rule.svgShape && rule.svgShape !== 'none') {
+        neededSelectors.add(sel);
+      }
+    }
+
+    renderer.pruneSvgCueTextures(neededSelectors);
+
+    let cancelled = false;
+    const tasks: Promise<void>[] = [];
+
+    for (const sel of neededSelectors) {
+      const style = doc.styles[sel] ?? doc.styles.body;
+      if (!style) continue;
+      const xml = compileCssRuleToSvgMarkup(style);
+      if (!xml) continue;
+      if (renderer.hasSvgCueTexture(sel, xml)) continue;
+
+      tasks.push(
+        rasterizeSvgToRgba(xml)
+          .then((bmp) => {
+            if (cancelled) return;
+            renderer.uploadSvgCueBitmap(sel, xml, bmp.width, bmp.height, bmp.data);
+          })
+          .catch(() => {
+            // Keep prior texture if CSS SVG declaration is temporarily invalid while typing
+          })
+      );
+    }
+
+    if (tasks.length > 0) {
+      void Promise.all(tasks).then(() => {
+        if (!cancelled) setSvgUploadRev((r) => r + 1);
+      });
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [doc]);
+
+  // Render active frame whenever time, document, pattern, resolution, audio, or vector overlay update
   useEffect(() => {
     const renderer = rendererRef.current;
     if (!renderer) return;
@@ -130,6 +226,9 @@ export const WebGLViewport: React.FC<WebGLViewportProps> = ({
     const height = resolution === '1080p' ? 1080 : 720;
     const activeCues = doc.cues.filter(
       (c) => currentTimeMs >= c.startMs && currentTimeMs <= c.endMs
+    );
+    const activeSvgCues = doc.svgCues.filter(
+      (s) => currentTimeMs >= s.startMs && currentTimeMs <= s.endMs
     );
 
     const stats = renderer.renderFrame(
@@ -141,7 +240,10 @@ export const WebGLViewport: React.FC<WebGLViewportProps> = ({
       doc.styles,
       pipeline,
       shaderParams,
-      debugBackdrop
+      debugBackdrop,
+      audioBands,
+      vectorOverlay,
+      activeSvgCues
     );
     setGlyphCount(stats.renderedGlyphs);
   }, [
@@ -154,6 +256,9 @@ export const WebGLViewport: React.FC<WebGLViewportProps> = ({
     shaderParams,
     glyphFragSrc,
     debugBackdrop,
+    audioBands,
+    vectorOverlay,
+    svgUploadRev,
   ]);
 
   return (

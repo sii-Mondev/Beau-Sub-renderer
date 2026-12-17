@@ -23,6 +23,7 @@ out vec4 fragColor;
 uniform vec2 u_resolution;
 uniform float u_time;
 uniform int u_pattern;
+uniform vec4 u_audioBands;
 
 float sdCircle(vec2 p, float r) {
   return length(p) - r;
@@ -48,10 +49,11 @@ void main() {
 
     // Subtle moving geometric Bauhaus accents (low-key for high subtitle legibility)
     vec2 cPos = p - vec2(sin(u_time * 0.45) * 0.32, cos(u_time * 0.35) * 0.14);
-    float cMask = smoothstep(0.015, 0.0, abs(sdCircle(cPos, 0.24)));
-    float cFill = smoothstep(0.005, -0.005, sdCircle(cPos, 0.24));
-    col = mix(col, vec3(0.12, 0.20, 0.42), cFill * 0.32);
-    col = mix(col, vec3(0.24, 0.42, 0.85), cMask * 0.55);
+    float cRad = 0.24 + u_audioBands.x * 0.035;
+    float cMask = smoothstep(0.015, 0.0, abs(sdCircle(cPos, cRad)));
+    float cFill = smoothstep(0.005, -0.005, sdCircle(cPos, cRad));
+    col = mix(col, vec3(0.12, 0.20, 0.42), cFill * (0.32 + u_audioBands.w * 0.12));
+    col = mix(col, vec3(0.24, 0.42, 0.85), cMask * (0.55 + u_audioBands.x * 0.25));
 
     vec2 bPos = p - vec2(-0.42 + cos(u_time * 0.3) * 0.08, 0.12);
     float bFill = smoothstep(0.004, -0.004, sdBox(bPos, vec2(0.16, 0.16)));
@@ -180,6 +182,8 @@ uniform float u_outlineSoftness;
 uniform vec2 u_shadowOffset;
 uniform float u_glowRadius;
 uniform float u_chromaOffset;
+uniform vec4 u_audioBands; // bass, mid, treble, rms
+uniform float u_time;
 
 void main() {
   vec2 sampleRG = texture(u_atlas, v_uv).rg;
@@ -248,6 +252,51 @@ void main() {
 }
 `;
 
+export const OVERLAY_VERT_SRC = `#version 300 es
+precision highp float;
+
+layout(location = 0) in vec2 a_corner;
+
+uniform vec2 u_resolution;
+uniform vec4 u_overlayRect; // x, y, w, h in top-left canvas pixels
+uniform float u_rotation;   // rotation radians around quad center
+
+out vec2 v_uv;
+
+void main() {
+  vec2 center = u_overlayRect.xy + u_overlayRect.zw * 0.5;
+  vec2 local = (a_corner - 0.5) * u_overlayRect.zw;
+  float c = cos(u_rotation);
+  float s = sin(u_rotation);
+  vec2 rotated = vec2(
+    local.x * c - local.y * s,
+    local.x * s + local.y * c
+  );
+  vec2 pixelPos = center + rotated;
+  vec2 ndc = (pixelPos / max(u_resolution, vec2(1.0))) * 2.0 - 1.0;
+  ndc.y = -ndc.y;
+  v_uv = a_corner;
+  gl_Position = vec4(ndc, 0.0, 1.0);
+}
+`;
+
+export const OVERLAY_FRAG_SRC = `#version 300 es
+precision highp float;
+
+in vec2 v_uv;
+out vec4 fragColor;
+
+uniform sampler2D u_overlayTex;
+uniform float u_opacity;
+
+void main() {
+  vec4 c = texture(u_overlayTex, v_uv);
+  float a = c.a * clamp(u_opacity, 0.0, 1.0);
+  if (a < 0.004) discard;
+  fragColor = vec4(c.rgb * a, a);
+}
+`;
+
 export interface ShaderPreset {
   id: string;
   name: string;
@@ -261,6 +310,98 @@ export const SHADER_PRESETS: ShaderPreset[] = [
     name: 'Bauhaus SDF Karaoke',
     description: 'Clean SDF outline, soft drop shadow, horizontal karaoke wipe, and syllable halo glow.',
     fragSrc: GLYPH_FRAG_SRC,
+  },
+  {
+    id: 'audio-pulse',
+    name: 'Audio Pulse Reactive',
+    description: 'Uses u_audioBands (x=bass, y=mid, z=treble, w=rms) + u_time to pulse halo radius, chroma split, and luminous sweep.',
+    fragSrc: `#version 300 es
+precision highp float;
+
+in vec2 v_uv;
+in vec2 v_localUv;
+in float v_karaokeProg;
+in float v_glow;
+in float v_alpha;
+in float v_chromaSplit;
+
+out vec4 fragColor;
+
+uniform sampler2D u_atlas;
+uniform vec2 u_atlasTexel;
+uniform vec4 u_baseColor;
+uniform vec4 u_karaokeColor;
+uniform vec4 u_outlineColor;
+uniform vec4 u_shadowColor;
+uniform float u_outlineWidth;
+uniform float u_outlineSoftness;
+uniform vec2 u_shadowOffset;
+uniform float u_glowRadius;
+uniform float u_chromaOffset;
+uniform vec4 u_audioBands; // bass, mid, treble, rms
+uniform float u_time;
+
+void main() {
+  vec2 sampleRG = texture(u_atlas, v_uv).rg;
+  float sdf = sampleRG.r;
+  float crispAlpha = sampleRG.g;
+
+  float bass = u_audioBands.x;
+  float mid = u_audioBands.y;
+  float treble = u_audioBands.z;
+  float rms = u_audioBands.w;
+
+  float edgeWidth = max(fwidth(sdf), 0.025) * u_outlineSoftness;
+  float fillMask = max(smoothstep(0.5 - edgeWidth, 0.5 + edgeWidth, sdf), crispAlpha * 0.92);
+
+  float outThreshold = clamp(0.5 - (u_outlineWidth + bass * 1.4) * 0.045, 0.05, 0.49);
+  float outlineMask = smoothstep(outThreshold - edgeWidth, outThreshold + edgeWidth, sdf);
+
+  // Beat-driven spatial shimmer sweep across glyphs
+  float wave = 0.5 + 0.5 * sin(v_localUv.x * 6.2831 - u_time * 5.0);
+  float wipe = 1.0 - smoothstep(v_karaokeProg - 0.14, v_karaokeProg + 0.05, v_localUv.x);
+  vec3 reactiveTint = mix(u_baseColor.rgb, u_karaokeColor.rgb, clamp(wipe + mid * wave * 0.55, 0.0, 1.0));
+
+  // Treble + RMS chromatic split
+  float chroma = (v_chromaSplit + (u_chromaOffset * (0.35 + treble * 1.8))) * u_atlasTexel.x * 1.6;
+  if (chroma > 0.0001) {
+    float rEdge = smoothstep(0.45, 0.55, texture(u_atlas, v_uv + vec2(chroma, 0.0)).r);
+    float bEdge = smoothstep(0.45, 0.55, texture(u_atlas, v_uv - vec2(chroma, 0.0)).r);
+    reactiveTint.r = max(reactiveTint.r, rEdge * (0.85 + treble * 0.35));
+    reactiveTint.b = max(reactiveTint.b, bEdge * (0.85 + bass * 0.35));
+    fillMask = max(fillMask, max(rEdge, bEdge) * 0.72);
+  }
+
+  // Bass-expanded SDF outer halo
+  float haloSpan = clamp(0.18 * u_glowRadius * (1.0 + bass * 1.35 + rms * 0.5), 0.02, 0.44);
+  float haloStart = clamp(outThreshold - haloSpan, 0.02, outThreshold);
+  float haloEnergy = max(v_glow, bass * 0.95 + rms * 0.45);
+  float haloMask = smoothstep(haloStart, outThreshold, sdf) * haloEnergy;
+
+  vec2 shadowUv = v_uv - u_shadowOffset * u_atlasTexel * 0.45;
+  float shadowMask = smoothstep(outThreshold - 0.12, outThreshold + 0.08, texture(u_atlas, shadowUv).r);
+
+  vec4 outCol = vec4(u_shadowColor.rgb * (u_shadowColor.a * shadowMask), u_shadowColor.a * shadowMask);
+
+  vec4 glw = vec4(u_karaokeColor.rgb * (1.25 + mid * 0.6), clamp(haloMask * 0.78, 0.0, 0.95));
+  outCol.rgb = glw.rgb * glw.a + outCol.rgb * (1.0 - glw.a);
+  outCol.a = glw.a + outCol.a * (1.0 - glw.a);
+
+  float onlyOutline = clamp(outlineMask - fillMask, 0.0, 1.0);
+  vec4 ol = vec4(u_outlineColor.rgb, u_outlineColor.a * onlyOutline);
+  outCol.rgb = ol.rgb * ol.a + outCol.rgb * (1.0 - ol.a);
+  outCol.a = ol.a + outCol.a * (1.0 - ol.a);
+
+  vec4 fg = vec4(reactiveTint + u_karaokeColor.rgb * (v_glow * 0.20 + rms * 0.32), fillMask);
+  outCol.rgb = fg.rgb * fg.a + outCol.rgb * (1.0 - fg.a);
+  outCol.a = fg.a + outCol.a * (1.0 - fg.a);
+
+  outCol.a *= v_alpha;
+  outCol.rgb *= v_alpha;
+  if (outCol.a < 0.004) discard;
+  fragColor = outCol;
+}
+`,
   },
   {
     id: 'neon-scanline',
@@ -289,6 +430,8 @@ uniform float u_outlineSoftness;
 uniform vec2 u_shadowOffset;
 uniform float u_glowRadius;
 uniform float u_chromaOffset;
+uniform vec4 u_audioBands;
+uniform float u_time;
 
 void main() {
   vec2 sampleRG = texture(u_atlas, v_uv).rg;
@@ -305,10 +448,10 @@ void main() {
   vec3 fillRgb = mix(u_baseColor.rgb, u_karaokeColor.rgb * 1.15, wipe) * scan;
 
   float haloStart = clamp(outThreshold - 0.22 * u_glowRadius, 0.02, outThreshold);
-  float haloMask = smoothstep(haloStart, outThreshold, sdf) * v_glow;
+  float haloMask = smoothstep(haloStart, outThreshold, sdf) * (v_glow + u_audioBands.x * 0.35);
 
   vec4 outCol = vec4(0.0);
-  vec4 glw = vec4(u_karaokeColor.rgb * 1.2, haloMask * 0.72);
+  vec4 glw = vec4(u_karaokeColor.rgb * 1.2, clamp(haloMask * 0.72, 0.0, 0.95));
   outCol.rgb = glw.rgb * glw.a;
   outCol.a = glw.a;
 
@@ -356,6 +499,8 @@ uniform float u_outlineSoftness;
 uniform vec2 u_shadowOffset;
 uniform float u_glowRadius;
 uniform float u_chromaOffset;
+uniform vec4 u_audioBands;
+uniform float u_time;
 
 void main() {
   vec2 sampleRG = texture(u_atlas, v_uv).rg;
@@ -367,7 +512,7 @@ void main() {
   float outThreshold = clamp(0.5 - u_outlineWidth * 0.045, 0.06, 0.49);
   float outlineMask = smoothstep(outThreshold - edgeWidth, outThreshold + edgeWidth, sdf);
 
-  vec3 topCol = mix(u_baseColor.rgb, u_karaokeColor.rgb, 0.35);
+  vec3 topCol = mix(u_baseColor.rgb, u_karaokeColor.rgb, 0.35 + u_audioBands.y * 0.25);
   vec3 gradCol = mix(topCol, u_baseColor.rgb * 0.78, v_localUv.y);
   float wipe = 1.0 - smoothstep(v_karaokeProg - 0.08, v_karaokeProg + 0.02, v_localUv.x);
   vec3 fillRgb = mix(gradCol, u_karaokeColor.rgb, wipe);
@@ -393,3 +538,4 @@ void main() {
 `,
   },
 ];
+

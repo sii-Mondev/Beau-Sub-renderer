@@ -4,31 +4,40 @@ import { Keyboard } from 'lucide-react';
 interface ShortcutEntry {
   keys: string[];
   action: string;
-  scope: string;
 }
 
 const SHORTCUTS: ShortcutEntry[] = [
-  { keys: ['Space'], action: 'Play or pause timeline playback', scope: 'Web & SDL3' },
-  { keys: ['←', '→'], action: 'Step playhead -100ms / +100ms', scope: 'Web & SDL3' },
-  { keys: ['Shift', '← / →'], action: 'Jump playhead -1.0s / +1.0s', scope: 'Web & SDL3' },
-  { keys: ['['], action: 'Snap active cue Start time to playhead', scope: 'Web & SDL3' },
-  { keys: [']'], action: 'Snap active cue End time to playhead', scope: 'Web & SDL3' },
-  { keys: ['Alt', '← / →'], action: 'Shift active cue timestamps -50ms / +50ms', scope: 'Web & SDL3' },
-  { keys: ['Alt', '↑ / ↓'], action: 'Select previous or next dialog cue', scope: 'Web & SDL3' },
-  { keys: ['Ctrl', 'Enter'], action: 'Insert new subtitle cue at playhead', scope: 'Web & SDL3' },
-  { keys: ['Ctrl', 'D'], action: 'Duplicate selected dialog line', scope: 'Web & SDL3' },
-  { keys: ['Ctrl', 'S'], action: 'Persist script to local storage / disk', scope: 'Web & SDL3' },
-  { keys: ['B'], action: 'Cycle procedural GLSL test pattern backdrop', scope: 'Web & SDL3' },
-  { keys: ['L'], action: 'Toggle timeline loop mode', scope: 'Web & SDL3' },
-  { keys: ['1', '2', '3'], action: 'Set playback speed (0.5x / 1.0x / 1.5x)', scope: 'Web & SDL3' },
-  { keys: ['Esc'], action: 'Deselect active cue and restore overview', scope: 'Web & SDL3' },
+  { keys: ['Space'], action: 'Play / pause playback' },
+  { keys: ['←', '→'], action: 'Seek -100ms / +100ms' },
+  { keys: ['Shift', '←/→'], action: 'Jump -1.0s / +1.0s' },
+  { keys: ['[', ']'], action: 'Snap cue Start / End to playhead' },
+  { keys: ['Alt', '←/→'], action: 'Nudge cue -50ms / +50ms' },
+  { keys: ['Alt', '↑/↓'], action: 'Select previous / next cue' },
+  { keys: ['Ctrl', 'Enter'], action: 'Insert new cue at playhead' },
+  { keys: ['Ctrl', 'D'], action: 'Duplicate selected cue' },
+  { keys: ['Ctrl', 'S'], action: 'Save script locally / disk' },
+  { keys: ['B'], action: 'Cycle GLSL test backdrop' },
+  { keys: ['T'], action: 'Toggle RenderTestBackdrop()' },
+  { keys: ['M'], action: 'Toggle Test Beat audio input' },
+  { keys: ['V'], action: 'Toggle SVG vector overlay' },
+  { keys: ['L'], action: 'Toggle timeline loop' },
+  { keys: ['1', '2', '3'], action: 'Playback speed 0.5x / 1x / 1.5x' },
+  { keys: ['Esc'], action: 'Deselect cue and restore overview' },
 ];
 
-export const HotkeysReferenceView: React.FC = () => {
-  const [lastCombo, setLastCombo] = useState<string>('Press any shortcut key combination');
+export const HotkeyLegendPanel: React.FC = () => {
+  const [lastCombo, setLastCombo] = useState<string>('Press any key');
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target?.tagName === 'INPUT' ||
+        target?.tagName === 'TEXTAREA' ||
+        target?.tagName === 'SELECT'
+      ) {
+        return;
+      }
       const parts: string[] = [];
       if (e.ctrlKey || e.metaKey) parts.push('Ctrl');
       if (e.altKey) parts.push('Alt');
@@ -44,58 +53,39 @@ export const HotkeysReferenceView: React.FC = () => {
   }, []);
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-4 border border-[#18181B] bg-[#FFFFFF] px-5 py-4">
-        <div className="space-y-1">
-          <h1 className="font-display text-xl font-bold tracking-tight text-[#141413]">
-            Unified Studio & SDL3 Hotkeys
-          </h1>
-          <p className="text-sm text-[#57534E]">
-            Identical keyboard bindings operate inside both the browser preview
-            and the native Windows SDL3 SeekbarEditor loop.
-          </p>
-        </div>
-
-        <div className="flex items-center gap-2 border border-[#D1CBC0] bg-[#F4F2ED] px-3 py-2">
+    <section className="border border-[#18181B] bg-[#FFFFFF] p-4">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-[#D1CBC0] pb-2">
+        <div className="flex items-center gap-2">
           <Keyboard className="h-4 w-4 text-[#D9381E]" />
-          <span className="font-mono text-xs font-medium text-[#141413]">
-            {lastCombo}
-          </span>
+          <h2 className="font-display text-sm font-semibold text-[#141413]">
+            Hotkey Legend (Web &amp; SDL3)
+          </h2>
         </div>
+        <span className="font-mono text-[11px] text-[#57534E] tabular-nums">
+          {lastCombo}
+        </span>
       </div>
 
-      <div className="border border-[#18181B] bg-[#FFFFFF]">
-        <div className="grid grid-cols-12 border-b border-[#D1CBC0] bg-[#EAE6DF] px-4 py-2.5 text-xs font-semibold text-[#141413]">
-          <div className="col-span-4 sm:col-span-3">Shortcut</div>
-          <div className="col-span-5 sm:col-span-7">Action</div>
-          <div className="col-span-3 sm:col-span-2 text-right">Target</div>
-        </div>
-        <div className="divide-y divide-[#E9E5DC]">
-          {SHORTCUTS.map((item) => (
-            <div
-              key={item.action}
-              className="grid grid-cols-12 items-center px-4 py-3 text-sm"
-            >
-              <div className="col-span-4 flex flex-wrap items-center gap-1.5 sm:col-span-3">
-                {item.keys.map((k) => (
-                  <kbd
-                    key={k}
-                    className="border border-[#18181B] bg-[#F4F2ED] px-2 py-0.5 font-mono text-xs font-semibold text-[#141413]"
-                  >
-                    {k}
-                  </kbd>
-                ))}
-              </div>
-              <div className="col-span-5 text-[#141413] sm:col-span-7">
-                {item.action}
-              </div>
-              <div className="col-span-3 text-right font-mono text-xs text-[#57534E] sm:col-span-2">
-                {item.scope}
-              </div>
+      <div className="grid grid-cols-1 gap-x-4 gap-y-2 sm:grid-cols-2">
+        {SHORTCUTS.map((item) => (
+          <div
+            key={item.action}
+            className="flex items-center justify-between gap-2 border-b border-[#E9E5DC] pb-1.5 text-xs"
+          >
+            <span className="truncate text-[#141413]">{item.action}</span>
+            <div className="flex shrink-0 items-center gap-1">
+              {item.keys.map((k) => (
+                <kbd
+                  key={k}
+                  className="border border-[#18181B] bg-[#F4F2ED] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#141413] whitespace-nowrap"
+                >
+                  {k}
+                </kbd>
+              ))}
             </div>
-          ))}
-        </div>
+          </div>
+        ))}
       </div>
-    </div>
+    </section>
   );
 };
