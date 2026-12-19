@@ -1,7 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { GRAMMAR_PRESETS } from '../src/grammar/csSubGrammarPresets';
-import { compileGrammarJs, runCorpusSuite } from '../src/grammar/treeSitterDsl';
+import {
+  compileGrammarJs,
+  getCorpusCaseRawInput,
+  parseCorpusSuite,
+  runCorpusSuite,
+  updateCorpusCaseInput,
+} from '../src/grammar/treeSitterDsl';
 
 test('csSub Tree-sitter grammar presets have canonical names and pass all corpus checks', () => {
   assert.ok(GRAMMAR_PRESETS.length >= 2);
@@ -22,4 +28,48 @@ test('csSub Tree-sitter grammar presets have canonical names and pass all corpus
       );
     }
   }
+});
+
+test('updateCorpusCaseInput edits only the targeted fixture and preserves raw whitespace and other cases', () => {
+  const sampleCorpus = [
+    '===',
+    'First Case',
+    '===',
+    '<body>',
+    '  <span id="c1">Hello</span>',
+    '</body>',
+    '---',
+    '(source_file (body_block))',
+    '',
+    '===',
+    'Second Case',
+    ':error',
+    '===',
+    '<broken',
+    '---',
+    '(ERROR)',
+  ].join('\n');
+
+  const rawFirst = getCorpusCaseRawInput(sampleCorpus, 0);
+  assert.equal(rawFirst, '<body>\n  <span id="c1">Hello</span>\n</body>');
+
+  const edited = updateCorpusCaseInput(sampleCorpus, 0, '<body>  \n\n  <span id="c1">World</span>\n</body> ');
+  assert.equal(
+    getCorpusCaseRawInput(edited, 0),
+    '<body>  \n\n  <span id="c1">World</span>\n</body> '
+  );
+  assert.equal(getCorpusCaseRawInput(edited, 1), '<broken');
+
+  const parsed = parseCorpusSuite(edited);
+  assert.equal(parsed.length, 2);
+  assert.equal(parsed[0].name, 'First Case');
+  assert.equal(parsed[0].expectedSexpr, '(source_file (body_block))');
+  assert.equal(parsed[1].name, 'Second Case');
+  assert.equal(parsed[1].expectError, true);
+
+  // Empty fixture remains editable without corrupting delimiter structure
+  const emptied = updateCorpusCaseInput(edited, 0, '');
+  assert.equal(getCorpusCaseRawInput(emptied, 0), '');
+  assert.equal(parseCorpusSuite(emptied).length, 2);
+  assert.equal(parseCorpusSuite(emptied)[1].input, '<broken');
 });

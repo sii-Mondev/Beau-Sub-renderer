@@ -473,7 +473,7 @@ export function compileFallbackRectSvgMarkup(
 }
 
 /**
- * Compiles CSS-driven vector style properties into deterministic NanoSVG-compatible SVG XML,
+ * Compiles CSS-driven vector style properties into deterministic ThorVG-compatible SVG XML,
  * falling back to a basic <rect> shape whenever path/polygon syntax is invalid.
  */
 export function compileCssRuleToSvgMarkup(style: StyleRule): string | null {
@@ -789,6 +789,94 @@ function parseCssBlocks(
   return blocks;
 }
 
+const SYLLABLE_ALIASES = new Set([
+  'syl',
+  'syls',
+  'sylab',
+  'sylabs',
+  'syllab',
+  'syllabs',
+  'sylable',
+  'sylables',
+  'syllables',
+  'syllabel',
+  'syllabels',
+  'syllabl',
+  'syllabls',
+  'sylb',
+  'sylla',
+  'sylbl',
+  'syllble',
+  'sllable',
+]);
+
+const SYLLABLE_TIME_ALIASES = new Set([
+  'syltime',
+  'syltimes',
+  'sylabtime',
+  'sylabletime',
+  'syllabletimes',
+  'syllabeltime',
+  'syllabltime',
+  'sylltime',
+  'sylbtime',
+  'syllatime',
+  'syllatimes',
+  'sylt',
+  'syllt',
+  'syllablet',
+  'sylablet',
+  'syltim',
+  'syllabletim',
+  'sllabletime',
+]);
+
+function boundedLevenshtein(a: string, b: string, maxDist: number): number {
+  if (Math.abs(a.length - b.length) > maxDist) return maxDist + 1;
+  const prev = new Array<number>(b.length + 1);
+  const curr = new Array<number>(b.length + 1);
+  for (let j = 0; j <= b.length; j++) prev[j] = j;
+  for (let i = 1; i <= a.length; i++) {
+    curr[0] = i;
+    let rowMin = curr[0];
+    for (let j = 1; j <= b.length; j++) {
+      const cost = a.charCodeAt(i - 1) === b.charCodeAt(j - 1) ? 0 : 1;
+      curr[j] = Math.min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost);
+      if (curr[j] < rowMin) rowMin = curr[j];
+    }
+    if (rowMin > maxDist) return maxDist + 1;
+    for (let j = 0; j <= b.length; j++) prev[j] = curr[j];
+  }
+  return prev[b.length];
+}
+
+export type CuePropertyMatch =
+  | { kind: 'time'; exact: true }
+  | { kind: 'syllable' | 'syllabletime'; exact: boolean };
+
+export function classifyCuePropertyKey(rawKey: string): CuePropertyMatch | null {
+  const trimmed = rawKey.trim();
+  if (!/^[A-Za-z_][A-Za-z0-9_-]*$/.test(trimmed)) return null;
+  const norm = trimmed.toLowerCase().replace(/[-_]+/g, '');
+  if (norm === 'time') return { kind: 'time', exact: true };
+  if (norm === 'layer' || norm === 'zindex') return null;
+  if (norm === 'syllable') return { kind: 'syllable', exact: true };
+  if (norm === 'syllabletime') return { kind: 'syllabletime', exact: true };
+  if (SYLLABLE_TIME_ALIASES.has(norm)) return { kind: 'syllabletime', exact: false };
+  if (SYLLABLE_ALIASES.has(norm)) return { kind: 'syllable', exact: false };
+  if (norm.length >= 4) {
+    const distTime = boundedLevenshtein(norm, 'syllabletime', 2);
+    const distSyl = boundedLevenshtein(norm, 'syllable', 2);
+    if (distTime <= 2 && distTime <= distSyl) {
+      return { kind: 'syllabletime', exact: false };
+    }
+    if (distSyl <= 2) {
+      return { kind: 'syllable', exact: false };
+    }
+  }
+  return null;
+}
+
 export function parseCsSubSource(source: string): CssSubDocument {
   const diagnostics: ParseDiagnostic[] = [];
   const styles: Record<string, StyleRule> = {
@@ -797,11 +885,17 @@ export function parseCsSubSource(source: string): CssSubDocument {
   const cues: SubtitleCue[] = [];
   const svgCues: SvgCue[] = [];
 
-  if (!source || !source.trim()) {
+  if (!source) {
     return { styles, cues, svgCues, diagnostics };
   }
 
-  const cleaned = stripCommentsPreserveLines(source);
+  // Always decode as UTF-8 and silently strip a leading UTF-8 BOM if present
+  const bomStripped = source.charCodeAt(0) === 0xfeff ? source.slice(1) : source;
+  if (!bomStripped.trim()) {
+    return { styles, cues, svgCues, diagnostics };
+  }
+
+  const cleaned = stripCommentsPreserveLines(bomStripped);
 
   interface RawCueRecord {
     id: string;
@@ -829,7 +923,7 @@ export function parseCsSubSource(source: string): CssSubDocument {
   let sawBody = false;
   let sawStyles = false;
 
-  const topTagRe = /<\s*(\/?)\s*([a-zA-Z][\w-]*)([^>]*)>/g;
+  const topTagRe = /<\s*(\/?)\s*(!?[a-zA-Z][\w-]*)([^>]*)>/g;
   let cursor = 0;
 
   while (cursor < cleaned.length) {
@@ -861,14 +955,9 @@ export function parseCsSubSource(source: string): CssSubDocument {
     const tagAttr = match[3].trim();
     const tagLine = lineNumberAt(cleaned, match.index);
 
-    if (tagName === 'doctype' || tagName === 'meta') {
-      if (isClosing) {
-        diagnostics.push({
-          line: tagLine,
-          message: `Unexpected closing tag </${tagName}>`,
-          severity: 'warning',
-        });
-      }
+    if (tagName === 'doctype' || tagName === '!doctype' || tagName === 'meta') {
+      // UTF-8 is always the default: ignore <meta> charset declarations completely and
+      // tolerate <doctype> with/without "=", quotes, extra spaces, trailing "/", or case typos.
       cursor = topTagRe.lastIndex;
       continue;
     }
@@ -1082,25 +1171,81 @@ export function parseCsSubSource(source: string): CssSubDocument {
           const trimmedLine = lineStr.trim();
           if (!trimmedLine) continue;
 
-          const propMatch = trimmedLine.match(/^(time|syllable|syllabletime)\s*=\s*(.+)$/i);
+          const eqIdx = trimmedLine.indexOf('=');
+          const propMatch =
+            eqIdx !== -1 ? classifyCuePropertyKey(trimmedLine.slice(0, eqIdx)) : null;
           if (propMatch) {
-            const pName = propMatch[1].toLowerCase();
-            const pVal = propMatch[2].trim();
-            if (pName === 'time') {
+            const rawKey = trimmedLine.slice(0, eqIdx).trim();
+            const pVal = trimmedLine.slice(eqIdx + 1).trim();
+            if (propMatch.kind === 'time') {
               timeStr = pVal;
               timeLine = elLine + lIdx;
-            } else if (pName === 'syllable') {
-              const nums = pVal
-                .split(/\s+/)
-                .map((n) => parseInt(n, 10))
-                .filter((n) => Number.isFinite(n) && n > 0);
-              sylCounts = nums;
-            } else if (pName === 'syllabletime') {
-              const nums = pVal
-                .split(/\s+/)
-                .map((n) => parseFloat(n))
-                .filter((n) => Number.isFinite(n) && n > 0);
-              sylTimesSec = nums;
+            } else if (propMatch.kind === 'syllable') {
+              if (!propMatch.exact) {
+                diagnostics.push({
+                  line: elLine + lIdx,
+                  message: `Suppressed typo "${rawKey}" as optional "syllable" property`,
+                  severity: 'info',
+                });
+              }
+              const tokens = pVal ? pVal.split(/\s+/).filter(Boolean) : [];
+              const nums: number[] = [];
+              let ignoredCount = 0;
+              for (const tok of tokens) {
+                if (/^\d+$/.test(tok)) {
+                  const n = parseInt(tok, 10);
+                  if (Number.isFinite(n) && n > 0) {
+                    nums.push(n);
+                  } else {
+                    ignoredCount++;
+                  }
+                } else {
+                  ignoredCount++;
+                }
+              }
+              if (ignoredCount > 0 || tokens.length === 0) {
+                diagnostics.push({
+                  line: elLine + lIdx,
+                  message: `Ignored malformed optional syllable value(s) on "${rawKey}"; falling back to cue timing`,
+                  severity: 'info',
+                });
+              }
+              if (nums.length > 0) {
+                sylCounts = nums;
+              }
+            } else if (propMatch.kind === 'syllabletime') {
+              if (!propMatch.exact) {
+                diagnostics.push({
+                  line: elLine + lIdx,
+                  message: `Suppressed typo "${rawKey}" as optional "syllabletime" property`,
+                  severity: 'info',
+                });
+              }
+              const tokens = pVal ? pVal.split(/\s+/).filter(Boolean) : [];
+              const nums: number[] = [];
+              let ignoredCount = 0;
+              for (const tok of tokens) {
+                if (STRICT_NUM_RE.test(tok)) {
+                  const n = parseFloat(tok);
+                  if (Number.isFinite(n) && n > 0) {
+                    nums.push(n);
+                  } else {
+                    ignoredCount++;
+                  }
+                } else {
+                  ignoredCount++;
+                }
+              }
+              if (ignoredCount > 0 || tokens.length === 0) {
+                diagnostics.push({
+                  line: elLine + lIdx,
+                  message: `Ignored malformed optional syllabletime value(s) on "${rawKey}"; falling back to cue timing`,
+                  severity: 'info',
+                });
+              }
+              if (nums.length > 0) {
+                sylTimesSec = nums;
+              }
             }
           } else {
             dialogLines.push(trimmedLine);

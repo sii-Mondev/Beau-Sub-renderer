@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   ArrowRight,
   Copy,
+  Info,
   Mic,
   Plus,
   Radio,
@@ -275,16 +276,33 @@ export const DialogLinesEditor: React.FC<DialogLinesEditorProps> = ({
       </div>
 
       {/* Diagnostics Banner */}
-      {diagnostics.length > 0 && (
-        <div className="border-b border-[#D9381E]/30 bg-[#FEF2F2] px-4 py-2 text-xs text-[#991B1B]">
-          <div className="flex items-center gap-2 font-medium">
-            <AlertCircle className="h-4 w-4 shrink-0 text-[#D9381E]" />
-            <span>
-              Line {diagnostics[0].line}: {diagnostics[0].message}
-            </span>
+      {diagnostics.length > 0 && (() => {
+        const primaryDiag =
+          diagnostics.find((d) => d.severity === 'error') ??
+          diagnostics.find((d) => d.severity === 'warning') ??
+          diagnostics[0];
+        const isInfo = primaryDiag.severity === 'info';
+        return (
+          <div
+            className={
+              isInfo
+                ? 'border-b border-[#D1CBC0] bg-[#F4F2ED] px-4 py-2 text-xs text-[#57534E]'
+                : 'border-b border-[#D9381E]/30 bg-[#FEF2F2] px-4 py-2 text-xs text-[#991B1B]'
+            }
+          >
+            <div className="flex items-center gap-2 font-medium">
+              {isInfo ? (
+                <Info className="h-4 w-4 shrink-0 text-[#57534E]" />
+              ) : (
+                <AlertCircle className="h-4 w-4 shrink-0 text-[#D9381E]" />
+              )}
+              <span>
+                Line {primaryDiag.line}: {primaryDiag.message}
+              </span>
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {tab === 'lines' ? (
         <div className="flex flex-1 flex-col divide-y divide-[#D1CBC0] overflow-hidden">
@@ -1091,11 +1109,11 @@ export const DialogLinesEditor: React.FC<DialogLinesEditorProps> = ({
             </label>
           </div>
 
-          {/* NanoSVG Vector Overlay Authoring */}
+          {/* ThorVG Vector Overlay Authoring */}
           <div className="flex flex-1 flex-col space-y-3 p-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="font-display text-xs font-semibold text-[#141413]">
-                SVG Vector Overlay (NanoSVG Pass 1.5)
+                SVG Vector Overlay (ThorVG Pass 1.5)
               </span>
 
               <div className="flex items-center gap-2">

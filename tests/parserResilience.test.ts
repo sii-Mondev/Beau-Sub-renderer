@@ -147,3 +147,97 @@ test('default document and serialization strictly use csSub / .cssub naming', ()
   assert.equal(mixedSyls.length, 3);
   assert.equal(mixedSyls[1].text.trim(), 'مرحبا');
 });
+
+test('UTF-8 BOM, ignored charset/meta declarations, and forgiving doctype variants parse cleanly', () => {
+  const bomAndHeaders = `\uFEFF<DOCTYPE = "CSSUB">
+<meta charset= utf-8>
+<meta charset =utf8 />
+<meta charset="shift_jis">
+<meta>
+<body>
+  <span id="c1">こんにちは世界
+    time = 00:00.500, 2.000
+  </span>
+</body>
+<styles>
+  body { color: #FFFFFF; }
+</styles>`;
+
+  const doc = parseCsSubSource(bomAndHeaders);
+  assert.equal(doc.cues.length, 1);
+  assert.equal(doc.cues[0].rawText, 'こんにちは世界');
+  assert.equal(doc.diagnostics.length, 0);
+
+  const noHeader = `<body>
+  <span id="c2">No doctype or charset
+    time = 00:01.000, 2.000
+  </span>
+</body>
+<styles>
+  body { font-size: 48px; }
+</styles>`;
+  const docNoHeader = parseCsSubSource(noHeader);
+  assert.equal(docNoHeader.cues.length, 1);
+  assert.equal(docNoHeader.diagnostics.length, 0);
+
+  const bangDoctype = `<!doctype csSub/>\n<body>\n<span id="c3">Bang</span>\n</body>\n<styles>body { }</styles>`;
+  const docBang = parseCsSubSource(bangDoctype);
+  assert.equal(docBang.cues.length, 1);
+  assert.equal(docBang.diagnostics.filter((d) => d.severity === 'error').length, 0);
+});
+
+test('optional syllable typos suppress errors, hide typo lines, fall back cleanly, and preserve dialog "="', () => {
+  const src = `<doctype = csSub>
+<body>
+  <span id="s1">Equation 1 + 1 = 2
+    time = 00:01.000, 2.000
+    sylable = 8 oops -1 5
+    syllabel_time = bad 0.5 0 -2 1.5
+  </span>
+  <span id="s2">Pure fallback
+    time = 00:04.000, 2.000
+    syllables = abc ???
+    syltime = nope
+  </span>
+  <span id="s3">Custom edit distance
+    time = 00:07.000, 2.000
+    sylbale = 6 12
+  </span>
+</body>
+<styles>
+  body { color: #F4F2ED; }
+</styles>`;
+
+  const doc = parseCsSubSource(src);
+  assert.equal(doc.cues.length, 3);
+  assert.equal(
+    doc.diagnostics.filter((d) => d.severity === 'error').length,
+    0,
+    `Unexpected errors: ${JSON.stringify(doc.diagnostics)}`
+  );
+  assert.equal(
+    doc.diagnostics.filter((d) => d.severity === 'warning').length,
+    0,
+    `Unexpected warnings: ${JSON.stringify(doc.diagnostics)}`
+  );
+  assert.ok(doc.diagnostics.some((d) => d.severity === 'info'));
+
+  // Dialog text preserves legitimate "=" while hiding misspelled syllable lines
+  assert.equal(doc.cues[0].rawText, 'Equation 1 + 1 = 2');
+  assert.equal(doc.cues[0].syllables.length, 2);
+  assert.equal(doc.cues[0].syllables[0].relEndMs, 500);
+  assert.equal(doc.cues[0].syllables[1].relEndMs, 2000);
+
+  // Entirely invalid optional syllable values fall back smoothly to cue duration
+  assert.equal(doc.cues[1].rawText, 'Pure fallback');
+  assert.equal(doc.cues[1].syllables.length, 1);
+  assert.equal(
+    doc.cues[1].syllables[0].relEndMs - doc.cues[1].syllables[0].relStartMs,
+    2000
+  );
+
+  // Edit-distance match suppresses typo line and applies valid positive counts
+  assert.equal(doc.cues[2].rawText, 'Custom edit distance');
+  assert.equal(doc.cues[2].syllables.length, 2);
+});
+

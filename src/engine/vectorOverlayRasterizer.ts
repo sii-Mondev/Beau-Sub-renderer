@@ -1,5 +1,5 @@
 export const DEFAULT_BAUHAUS_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="960" height="180" viewBox="0 0 960 180">
-  <!-- Clean Bauhaus Lower-Third Framing Overlay (NanoSVG-compatible geometry) -->
+  <!-- Clean Bauhaus Lower-Third Framing Overlay (ThorVG-compatible geometry) -->
   <rect x="20" y="18" width="920" height="144" fill="#141413" fill-opacity="0.48" />
   <rect x="20" y="18" width="12" height="144" fill="#D9381E" />
   <rect x="928" y="18" width="12" height="144" fill="#1D4ED8" />
@@ -98,7 +98,7 @@ function parseSvgDimensions(svgSource: string): {
 
 /**
  * Rasterizes an inline SVG document into straight RGBA8 pixels for WebGL2 upload
- * (browser equivalent to C++ NanoSVG nsvgParse + nsvgRasterize).
+ * (browser equivalent to C++ ThorVG Picture::load + SwCanvas rasterization).
  */
 export async function rasterizeSvgToRgba(
   svgSource: string

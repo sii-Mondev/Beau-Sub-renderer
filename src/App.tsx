@@ -1043,6 +1043,7 @@ export default function App() {
             activeCsSubSource={csSubSource}
             onChangeGrammarJs={setGrammarJs}
             onChangeCorpusTxt={setCorpusTxt}
+            onLoadCsSubSource={handleChangeCsSubSource}
             onResetPreset={(presetId) => {
               const found =
                 GRAMMAR_PRESETS.find((p) => p.id === presetId) ??

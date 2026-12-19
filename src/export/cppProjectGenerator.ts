@@ -54,7 +54,7 @@ export function generateCppSourceFiles(
     {
       path: 'CMakeLists.txt',
       language: 'cmake',
-      summary: 'CMake 3.24+ building linkable libcssub (KissFFT + NanoSVG + HarfBuzz + C ABI) and SDL3 viewer.',
+      summary: 'CMake 3.24+ building linkable libcssub (KissFFT + ThorVG + HarfBuzz + C ABI) and SDL3 viewer.',
       content: `cmake_minimum_required(VERSION 3.24)
 project(csSub VERSION 1.0.0 LANGUAGES C CXX)
 
@@ -70,8 +70,20 @@ find_package(SDL3 CONFIG REQUIRED)
 find_package(Freetype REQUIRED)
 find_package(harfbuzz CONFIG REQUIRED)
 find_package(kissfft CONFIG REQUIRED)
-find_package(nanosvg CONFIG REQUIRED)
 find_package(PkgConfig QUIET)
+
+# ThorVG lookup (CMake config package, pkg-config, or direct library lookup)
+find_package(thorvg CONFIG QUIET)
+if(NOT thorvg_FOUND AND PkgConfig_FOUND)
+  pkg_check_modules(THORVG QUIET IMPORTED_TARGET thorvg)
+endif()
+if(NOT TARGET thorvg::thorvg AND NOT TARGET ThorVG::thorvg AND NOT TARGET PkgConfig::THORVG)
+  find_path(THORVG_INCLUDE_DIR thorvg.h)
+  find_library(THORVG_LIBRARY NAMES thorvg libthorvg thorvg-1 thorvg-0)
+  if(NOT THORVG_INCLUDE_DIR OR NOT THORVG_LIBRARY)
+    message(FATAL_ERROR "ThorVG not found. Install via vcpkg ('thorvg') or pkg-config.")
+  endif()
+endif()
 
 # FriBidi lookup (vcpkg exposes unofficial-fribidi or pkg-config fribidi)
 find_package(fribidi CONFIG QUIET)
@@ -86,13 +98,15 @@ elseif(TARGET kissfft::kissfft)
   set(CSSUB_KISSFFT_TARGET kissfft::kissfft)
 endif()
 
-if(TARGET NanoSVG::nanosvgrast)
-  set(CSSUB_NANOSVG_TARGETS NanoSVG::nanosvg NanoSVG::nanosvgrast)
-elseif(TARGET nanosvg::nanosvg)
-  set(CSSUB_NANOSVG_TARGETS nanosvg::nanosvg)
+if(TARGET thorvg::thorvg)
+  set(CSSUB_THORVG_TARGET thorvg::thorvg)
+elseif(TARGET ThorVG::thorvg)
+  set(CSSUB_THORVG_TARGET ThorVG::thorvg)
+elseif(TARGET PkgConfig::THORVG)
+  set(CSSUB_THORVG_TARGET PkgConfig::THORVG)
 endif()
 
-# Reusable C/C++20 Core Subtitle, KissFFT Audio & NanoSVG Vector Renderer Library (libcssub)
+# Reusable C/C++20 Core Subtitle, KissFFT Audio & ThorVG Vector Renderer Library (libcssub)
 add_library(cssub_core STATIC
   src/parser/CssSubParser.cpp
   src/text/TextPipeline.cpp
@@ -113,13 +127,22 @@ if(FRIBIDI_INCLUDE_DIR)
   target_include_directories(cssub_core PRIVATE \${FRIBIDI_INCLUDE_DIR})
 endif()
 
+if(THORVG_INCLUDE_DIR)
+  target_include_directories(cssub_core PRIVATE \${THORVG_INCLUDE_DIR})
+endif()
+
 target_link_libraries(cssub_core PUBLIC
   SDL3::SDL3
   Freetype::Freetype
   harfbuzz::harfbuzz
   \${CSSUB_KISSFFT_TARGET}
-  \${CSSUB_NANOSVG_TARGETS}
 )
+
+if(CSSUB_THORVG_TARGET)
+  target_link_libraries(cssub_core PUBLIC \${CSSUB_THORVG_TARGET})
+elseif(THORVG_LIBRARY)
+  target_link_libraries(cssub_core PUBLIC \${THORVG_LIBRARY})
+endif()
 
 if(TARGET fribidi::fribidi)
   target_link_libraries(cssub_core PUBLIC fribidi::fribidi)
@@ -163,7 +186,7 @@ endif()
     {
       path: 'vcpkg.json',
       language: 'json',
-      summary: 'vcpkg manifest provisioning SDL3, FreeType, HarfBuzz, FriBidi, KissFFT, and NanoSVG.',
+      summary: 'vcpkg manifest provisioning SDL3, FreeType, HarfBuzz, FriBidi, KissFFT, and ThorVG.',
       content: JSON.stringify(
         {
           $schema:
@@ -171,14 +194,14 @@ endif()
           name: 'cssub',
           version: '1.0.0',
           description:
-            'Custom SDL3 OpenGL ES 3.0 subtitle, KissFFT audio-reactive shader, and NanoSVG vector overlay renderer library.',
+            'Custom SDL3 OpenGL ES 3.0 subtitle, KissFFT audio-reactive shader, and ThorVG vector overlay renderer library.',
           dependencies: [
             'sdl3',
             'freetype',
             'harfbuzz',
             'fribidi',
             'kissfft',
-            'nanosvg',
+            'thorvg',
           ],
         },
         null,
@@ -226,13 +249,13 @@ endif()
     {
       path: 'README.md',
       language: 'markdown',
-      summary: 'Build instructions for libcssub (KissFFT + NanoSVG C ABI), Windows MSVC + vcpkg, and SDL3 viewer.',
+      summary: 'Build instructions for libcssub (KissFFT + ThorVG C ABI), Windows MSVC + vcpkg, and SDL3 viewer.',
       content: `# csSub Desktop & libcssub C Renderer Library
 
 Native C++20 custom subtitle, audio-reactive shader, and SVG vector overlay renderer synchronized with your WebGL2 studio session:
 - **libcssub (\`cssub_core\`)**: Linkable C/C++ renderer library exposing \`include/cssub/cssub.h\`
 - **KissFFT (\`kissfft\`)**: Real-time 1024-pt Hann-windowed PCM spectrum analyzer computing smoothed \`u_audioBands\` (\`bass\`, \`mid\`, \`treble\`, \`rms\`)
-- **NanoSVG (\`nanosvg\`)**: Standalone SVG parser and RGBA8 rasterizer rendered as Pass 1.5 vector overlay with position, scale, opacity, and bass pulse
+- **ThorVG (\`thorvg\`)**: Portable C++ vector graphics engine parsing and rasterizing SVGs into straight-alpha RGBA8 textures for Pass 1.5 vector overlays
 - **FriBidi + HarfBuzz + FreeType**: Unicode BiDi visual reordering, OpenType shaping, and 8px Euclidean SDF glyph atlas packing
 - **SDL3 + OpenGL ES 3.0**: Shared GLSL ES 3.00 shaders identical to the csSub WebGL2 preview
 
@@ -255,7 +278,7 @@ Include \`include/cssub/cssub.h\` and link target \`cssub_core\` (\`libcssub\`):
 - \`cssub_create(fonts_dir, shader_dir)\` / \`cssub_destroy(engine)\`
 - \`cssub_load_script_file(engine, path)\` or \`cssub_load_script_memory(engine, utf8)\`
 - \`cssub_push_audio_pcm(engine, mono_float_samples, count, sample_rate_hz)\` (runs KissFFT -> \`u_audioBands\`)
-- \`cssub_load_svg_file(engine, path)\` / \`cssub_load_svg_memory(engine, xml)\` (runs NanoSVG -> RGBA8 overlay texture)
+- \`cssub_load_svg_file(engine, path)\` / \`cssub_load_svg_memory(engine, xml)\` (runs ThorVG -> RGBA8 overlay texture)
 - \`cssub_set_svg_transform(engine, transform)\`
 - \`cssub_render_frame(engine, width, height, time_ms, dt_sec)\`
 
@@ -272,7 +295,7 @@ Include \`include/cssub/cssub.h\` and link target \`cssub_core\` (\`libcssub\`):
 - \`B\`: Cycle procedural GLSL test pattern backdrop
 - \`T\`: Toggle \`RenderTestBackdrop()\` debug scene on/off
 - \`M\`: Toggle synthesized test-beat PCM signal into KissFFT \`AudioAnalyzer\`
-- \`V\`: Toggle NanoSVG \`VectorOverlay\` visibility
+- \`V\`: Toggle ThorVG \`VectorOverlay\` visibility
 - \`L\`: Toggle timeline loop
 - \`1\` / \`2\` / \`3\`: Set playback speed (\`0.5x\` / \`1.0x\` / \`1.5x\`)
 - \`Escape\`: Deselect active cue (empty backdrop clicks also deselect)
@@ -281,7 +304,7 @@ Include \`include/cssub/cssub.h\` and link target \`cssub_core\` (\`libcssub\`):
     {
       path: 'include/cssub/cssub.h',
       language: 'cpp',
-      summary: 'Public extern "C" ABI header for linking libcssub (KissFFT PCM input, NanoSVG overlay, and subtitle playback) into external C/C++ engines.',
+      summary: 'Public extern "C" ABI header for linking libcssub (KissFFT PCM input, ThorVG overlay, and subtitle playback) into external C/C++ engines.',
       content: `#pragma once
 
 #ifdef __cplusplus
@@ -320,12 +343,12 @@ void cssub_set_audio_gain(CssSubEngine* engine, float gain);
 void cssub_set_audio_bands(CssSubEngine* engine, CssSubAudioBands bands);
 CssSubAudioBands cssub_get_audio_bands(const CssSubEngine* engine);
 
-/* Parse & rasterize SVG artwork via NanoSVG into RGBA8 GPU overlay pass */
+/* Parse & rasterize SVG artwork via ThorVG into RGBA8 GPU overlay pass */
 int cssub_load_svg_file(CssSubEngine* engine, const char* svg_path);
 int cssub_load_svg_memory(CssSubEngine* engine, const char* svg_xml_utf8);
 void cssub_set_svg_transform(CssSubEngine* engine, CssSubVectorTransform transform);
 
-/* Execute Pass 1 (optional backdrop) -> Pass 1.5 (NanoSVG) -> Pass 2 (SDF Subtitles) */
+/* Execute Pass 1 (optional backdrop) -> Pass 1.5 (ThorVG) -> Pass 2 (SDF Subtitles) */
 void cssub_render_frame(CssSubEngine* engine, int width, int height, double time_ms, double dt_sec);
 
 #ifdef __cplusplus
@@ -542,7 +565,7 @@ void AudioAnalyzer::Update(double dtSec) {
     {
       path: 'src/vector/VectorOverlay.hpp',
       language: 'cpp',
-      summary: 'NanoSVG vector overlay loader, RGBA8 CPU rasterizer, and OpenGL ES 3.0 textured quad controller.',
+      summary: 'ThorVG vector overlay loader, RGBA8 CPU rasterizer, and OpenGL ES 3.0 textured quad controller.',
       content: `#pragma once
 #include <SDL3/SDL_opengles2.h>
 #include <cstdint>
@@ -594,6 +617,7 @@ private:
   int texWidth_ = 0;
   int texHeight_ = 0;
   bool dirtyUpload_ = false;
+  bool thorvgInitialized_ = false;
 
   GLuint vao_ = 0;
   GLuint vbo_ = 0;
@@ -604,22 +628,28 @@ private:
     {
       path: 'src/vector/VectorOverlay.cpp',
       language: 'cpp',
-      summary: 'Integrates NANOSVG_IMPLEMENTATION + NANOSVGRAST_IMPLEMENTATION to rasterize SVGs directly into OpenGL ES 3.0 textures.',
+      summary: 'Integrates ThorVG (SwCanvas + Picture) to rasterize SVGs into straight-alpha RGBA8 OpenGL ES 3.0 textures.',
       content: `#include "vector/VectorOverlay.hpp"
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <fstream>
 #include <sstream>
+#include <thorvg.h>
 
-#define NANOSVG_IMPLEMENTATION
-#define NANOSVGRAST_IMPLEMENTATION
-#if __has_include(<nanosvg/nanosvg.h>)
-  #include <nanosvg/nanosvg.h>
-  #include <nanosvg/nanosvgrast.h>
-#else
-  #include <nanosvg.h>
-  #include <nanosvgrast.h>
-#endif
+namespace {
+struct ScopedThorVgInit {
+  bool active = false;
+  ScopedThorVgInit() {
+    active = (tvg::Initializer::init(0) == tvg::Result::Success);
+  }
+  ~ScopedThorVgInit() {
+    if (active) {
+      tvg::Initializer::term();
+    }
+  }
+};
+} // namespace
 
 bool VectorOverlay::RasterizeSvgXml(const std::string& svgXml,
                                     std::vector<uint8_t>& outRgba,
@@ -627,31 +657,73 @@ bool VectorOverlay::RasterizeSvgXml(const std::string& svgXml,
                                     int& outHeight) {
   if (svgXml.empty()) return false;
 
-  // nsvgParse mutates the input C-string in place, so copy into a mutable buffer
-  std::string mutableXml = svgXml;
-  NSVGimage* image = nsvgParse(mutableXml.data(), "px", 96.0f);
-  if (!image || image->width <= 0.0f || image->height <= 0.0f) {
-    if (image) nsvgDelete(image);
+  ScopedThorVgInit guard;
+  if (!guard.active) return false;
+
+  tvg::Picture* picture = tvg::Picture::gen();
+  if (!picture) return false;
+
+  if (picture->load(svgXml.data(),
+                    static_cast<uint32_t>(svgXml.size()),
+                    "svg",
+                    nullptr,
+                    true) != tvg::Result::Success) {
+    tvg::Paint::rel(picture);
+    return false;
+  }
+
+  float rawW = 0.0f;
+  float rawH = 0.0f;
+  if (picture->size(&rawW, &rawH) != tvg::Result::Success ||
+      !std::isfinite(rawW) || !std::isfinite(rawH) ||
+      rawW <= 0.0f || rawH <= 0.0f) {
+    tvg::Paint::rel(picture);
     return false;
   }
 
   constexpr float kMaxEdge = 1024.0f;
-  float scale = std::min(kMaxEdge / std::max(image->width, image->height), 2.0f);
-  int w = std::max(16, static_cast<int>(std::lround(image->width * scale)));
-  int h = std::max(16, static_cast<int>(std::lround(image->height * scale)));
-
-  NSVGrasterizer* rast = nsvgCreateRasterizer();
-  if (!rast) {
-    nsvgDelete(image);
+  float scale = std::min(kMaxEdge / std::max(rawW, rawH), 2.0f);
+  int w = std::max(16, static_cast<int>(std::lround(rawW * scale)));
+  int h = std::max(16, static_cast<int>(std::lround(rawH * scale)));
+  if (picture->size(static_cast<float>(w), static_cast<float>(h)) != tvg::Result::Success) {
+    tvg::Paint::rel(picture);
     return false;
   }
 
-  std::vector<uint8_t> pixels(static_cast<size_t>(w) * static_cast<size_t>(h) * 4, 0);
-  nsvgRasterize(rast, image, 0.0f, 0.0f, scale, pixels.data(), w, h, w * 4);
+  tvg::SwCanvas* canvas = tvg::SwCanvas::gen();
+  if (!canvas) {
+    tvg::Paint::rel(picture);
+    return false;
+  }
 
-  nsvgDeleteRasterizer(rast);
-  nsvgDelete(image);
+  // Straight-alpha ABGR8888S maps to little-endian RGBA8 bytes expected by overlay.frag
+  std::vector<uint32_t> surface(static_cast<size_t>(w) * static_cast<size_t>(h), 0);
+  if (canvas->target(surface.data(),
+                     static_cast<uint32_t>(w),
+                     static_cast<uint32_t>(w),
+                     static_cast<uint32_t>(h),
+                     tvg::ColorSpace::ABGR8888S) != tvg::Result::Success) {
+    tvg::Paint::rel(picture);
+    delete canvas;
+    return false;
+  }
 
+  if (canvas->add(picture) != tvg::Result::Success) {
+    tvg::Paint::rel(picture);
+    delete canvas;
+    return false;
+  }
+
+  if (canvas->draw(true) != tvg::Result::Success ||
+      canvas->sync() != tvg::Result::Success) {
+    delete canvas;
+    return false;
+  }
+
+  delete canvas;
+
+  std::vector<uint8_t> pixels(static_cast<size_t>(w) * static_cast<size_t>(h) * 4);
+  std::memcpy(pixels.data(), surface.data(), pixels.size());
   outRgba = std::move(pixels);
   outWidth = w;
   outHeight = h;
@@ -694,6 +766,10 @@ void VectorOverlay::BuildFallbackRectRgba(int reqW,
 }
 
 bool VectorOverlay::Init() {
+  if (!thorvgInitialized_) {
+    thorvgInitialized_ = (tvg::Initializer::init(0) == tvg::Result::Success);
+  }
+
   glGenVertexArrays(1, &vao_);
   glBindVertexArray(vao_);
 
@@ -711,7 +787,7 @@ bool VectorOverlay::Init() {
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-  return true;
+  return thorvgInitialized_;
 }
 
 void VectorOverlay::Shutdown() {
@@ -722,6 +798,10 @@ void VectorOverlay::Shutdown() {
   vbo_ = 0;
   tex_ = 0;
   Clear();
+  if (thorvgInitialized_) {
+    tvg::Initializer::term();
+    thorvgInitialized_ = false;
+  }
 }
 
 void VectorOverlay::Clear() {
@@ -940,7 +1020,7 @@ void cssub_render_frame(CssSubEngine* engine, int width, int height, double time
     {
       path: 'src/main.cpp',
       language: 'cpp',
-      summary: 'SDL3 entry point creating an OpenGL ES 3.0 context, running KissFFT beat analysis, NanoSVG overlay, and 3-pass rendering.',
+      summary: 'SDL3 entry point creating an OpenGL ES 3.0 context, running KissFFT beat analysis, ThorVG overlay, and 3-pass rendering.',
       content: `#include <SDL3/SDL.h>
 #include <SDL3/SDL_opengles2.h>
 #include <algorithm>
@@ -1676,6 +1756,16 @@ static std::optional<float> ParseNormalizedScreenPos(const std::string& val, flo
   return std::clamp(*n, 0.02f, 0.98f);
 }
 
+static std::string StripUtf8Bom(const std::string& s) {
+  if (s.size() >= 3 &&
+      static_cast<unsigned char>(s[0]) == 0xEF &&
+      static_cast<unsigned char>(s[1]) == 0xBB &&
+      static_cast<unsigned char>(s[2]) == 0xBF) {
+    return s.substr(3);
+  }
+  return s;
+}
+
 static bool ParseStrictDouble(const std::string& s, double& outVal) {
   std::string t = TrimCopy(s);
   if (t.empty()) return false;
@@ -1686,6 +1776,86 @@ static bool ParseStrictDouble(const std::string& s, double& outVal) {
   if (*end != '\\0') return false;
   outVal = v;
   return true;
+}
+
+static bool ParseStrictPositiveInt(const std::string& s, int& outVal) {
+  std::string t = TrimCopy(s);
+  if (t.empty()) return false;
+  for (char ch : t) {
+    if (!std::isdigit(static_cast<unsigned char>(ch))) return false;
+  }
+  char* end = nullptr;
+  long v = std::strtol(t.c_str(), &end, 10);
+  if (end == t.c_str() || *end != '\\0' || v <= 0 || v > 1000000) return false;
+  outVal = static_cast<int>(v);
+  return true;
+}
+
+static int BoundedLevenshtein(const std::string& a, const std::string& b, int maxDist) {
+  int diff = static_cast<int>(a.size()) - static_cast<int>(b.size());
+  if (diff > maxDist || diff < -maxDist) return maxDist + 1;
+  std::vector<int> prev(b.size() + 1);
+  std::vector<int> curr(b.size() + 1);
+  for (size_t j = 0; j <= b.size(); ++j) prev[j] = static_cast<int>(j);
+  for (size_t i = 1; i <= a.size(); ++i) {
+    curr[0] = static_cast<int>(i);
+    int rowMin = curr[0];
+    for (size_t j = 1; j <= b.size(); ++j) {
+      int cost = (a[i - 1] == b[j - 1]) ? 0 : 1;
+      curr[j] = std::min({ prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost });
+      if (curr[j] < rowMin) rowMin = curr[j];
+    }
+    if (rowMin > maxDist) return maxDist + 1;
+    prev.swap(curr);
+  }
+  return prev[b.size()];
+}
+
+enum class CuePropKind { None, Time, Syllable, SyllableTime };
+
+static CuePropKind ClassifyCuePropertyKey(const std::string& rawKey) {
+  std::string t = TrimCopy(rawKey);
+  if (t.empty()) return CuePropKind::None;
+  unsigned char first = static_cast<unsigned char>(t[0]);
+  if (!std::isalpha(first) && t[0] != '_') return CuePropKind::None;
+  std::string norm;
+  norm.reserve(t.size());
+  for (char ch : t) {
+    unsigned char uc = static_cast<unsigned char>(ch);
+    if (!std::isalnum(uc) && ch != '_' && ch != '-') return CuePropKind::None;
+    if (ch != '_' && ch != '-') norm.push_back(static_cast<char>(std::tolower(uc)));
+  }
+  if (norm == "time") return CuePropKind::Time;
+  if (norm == "layer" || norm == "zindex") return CuePropKind::None;
+  if (norm == "syllable") return CuePropKind::Syllable;
+  if (norm == "syllabletime") return CuePropKind::SyllableTime;
+
+  static const char* kSylTimeAliases[] = {
+    "syltime", "syltimes", "sylabtime", "sylabletime", "syllabletimes",
+    "syllabeltime", "syllabltime", "sylltime", "sylbtime", "syllatime",
+    "syllatimes", "sylt", "syllt", "syllablet", "sylablet", "syltim",
+    "syllabletim", "sllabletime"
+  };
+  for (const char* alias : kSylTimeAliases) {
+    if (norm == alias) return CuePropKind::SyllableTime;
+  }
+
+  static const char* kSylAliases[] = {
+    "syl", "syls", "sylab", "sylabs", "syllab", "syllabs", "sylable",
+    "sylables", "syllables", "syllabel", "syllabels", "syllabl", "syllabls",
+    "sylb", "sylla", "sylbl", "syllble", "sllable"
+  };
+  for (const char* alias : kSylAliases) {
+    if (norm == alias) return CuePropKind::Syllable;
+  }
+
+  if (norm.size() >= 4) {
+    int distTime = BoundedLevenshtein(norm, "syllabletime", 2);
+    int distSyl = BoundedLevenshtein(norm, "syllable", 2);
+    if (distTime <= 2 && distTime <= distSyl) return CuePropKind::SyllableTime;
+    if (distSyl <= 2) return CuePropKind::Syllable;
+  }
+  return CuePropKind::None;
 }
 
 static int ParseTsMs(const std::string& s) {
@@ -2282,7 +2452,8 @@ CssSubDocument CssSubParser::Parse(const std::string& source) {
   doc.styles["body"] = StyleRule{};
   doc.styleOrder.push_back("body");
 
-  std::string cleaned = StripComments(source);
+  // Always decode as UTF-8: strip optional BOM and ignore <meta>/<doctype> header variations.
+  std::string cleaned = StripComments(StripUtf8Bom(source));
   std::string lower = ToLowerCopy(cleaned);
 
   struct RawCssBlock {
@@ -2455,9 +2626,10 @@ CssSubDocument CssSubParser::Parse(const std::string& source) {
       size_t eq = t.find('=');
       bool handledProp = false;
       if (eq != std::string::npos) {
-        std::string key = ToLowerCopy(TrimCopy(t.substr(0, eq)));
+        std::string rawKey = TrimCopy(t.substr(0, eq));
         std::string val = TrimCopy(t.substr(eq + 1));
-        if (key == "time") {
+        CuePropKind kind = ClassifyCuePropertyKey(rawKey);
+        if (kind == CuePropKind::Time) {
           handledProp = true;
           size_t arrow = val.find("->");
           if (arrow != std::string::npos) {
@@ -2471,19 +2643,21 @@ CssSubDocument CssSubParser::Parse(const std::string& source) {
               endMs = startMs + durMs;
             }
           }
-        } else if (key == "syllable") {
+        } else if (kind == CuePropKind::Syllable) {
           handledProp = true;
           std::istringstream ns(val);
-          int n = 0;
-          while (ns >> n) {
-            if (n > 0) sylCounts.push_back(n);
+          std::string tok;
+          while (ns >> tok) {
+            int n = 0;
+            if (ParseStrictPositiveInt(tok, n)) sylCounts.push_back(n);
           }
-        } else if (key == "syllabletime") {
+        } else if (kind == CuePropKind::SyllableTime) {
           handledProp = true;
           std::istringstream ds(val);
-          double d = 0.0;
-          while (ds >> d) {
-            if (d > 0.0) sylTimes.push_back(d);
+          std::string tok;
+          while (ds >> tok) {
+            double d = 0.0;
+            if (ParseStrictDouble(tok, d) && d > 0.0) sylTimes.push_back(d);
           }
         }
       }
@@ -2742,7 +2916,7 @@ void ShaderProgram::Destroy() {
     {
       path: 'src/render/SubtitleRenderer.hpp',
       language: 'cpp',
-      summary: 'Instanced OpenGL ES 3.0 3-pass subtitle, NanoSVG overlay, and audio-reactive backdrop renderer.',
+      summary: 'Instanced OpenGL ES 3.0 3-pass subtitle, ThorVG overlay, and audio-reactive backdrop renderer.',
       content: `#pragma once
 #include <cstdint>
 #include <string>
@@ -2806,7 +2980,7 @@ private:
     {
       path: 'src/render/SubtitleRenderer.cpp',
       language: 'cpp',
-      summary: 'Executes OpenGL ES 3.0 rendering with unified layer z-index sorting across NanoSVG overlays, CSS <svg> cues (svg-rotate / svg-swing), and SDF karaoke text.',
+      summary: 'Executes OpenGL ES 3.0 rendering with unified layer z-index sorting across ThorVG overlays, CSS <svg> cues (svg-rotate / svg-swing), and SDF karaoke text.',
       content: `#include "render/SubtitleRenderer.hpp"
 #include <algorithm>
 #include <array>
@@ -3099,7 +3273,7 @@ void SubtitleRenderer::RenderFrame(int width, int height, double timeMs, int pat
     const auto& svgCue = doc.svgCues[i];
     if (timeMs < svgCue.startMs || timeMs > svgCue.endMs) continue;
 
-    // Ensure CSS-driven SVG texture is rasterized & cached via NanoSVG
+    // Ensure CSS-driven SVG texture is rasterized & cached via ThorVG
     auto stIt = doc.styles.find(svgCue.selector);
     const StyleRule& style = (stIt != doc.styles.end()) ? stIt->second : baseStyle;
     std::string xml = CssSubParser::CompileStyleToSvgMarkup(style);
@@ -3722,7 +3896,7 @@ void SeekbarEditor::RenderOverlayHud(int width, int height) {
     {
       path: 'assets/overlay.svg',
       language: 'svg',
-      summary: 'Active SVG vector overlay artwork rasterized by NanoSVG in C++ and Canvas2D in WebGL2.',
+      summary: 'Active SVG vector overlay artwork rasterized by ThorVG in C++ and Canvas2D in WebGL2.',
       content: vectorOverlay.svgSource,
     },
     {
@@ -3835,6 +4009,34 @@ int main() {
     assert(syls.size() == 3);
     assert(syls[0].relStartMs == 0 && syls[0].relEndMs == 1000);
     assert(syls[2].relEndMs == 3300);
+  }
+
+  // 6. UTF-8 BOM, ignored charset/meta, forgiving doctype, and fuzzy optional syllable typos
+  {
+    std::string bomDoc = std::string("\\xEF\\xBB\\xBF") + R"(
+      <DOCTYPE = "CSSUB">
+      <meta charset =utf8 />
+      <meta charset="shift_jis">
+      <body>
+        <span id="typo1">Equation 1 + 1 = 2
+          time = 00:01.000, 2.000
+          sylable = 8 bad -1 5
+          syllabel_time = nope 0.5 0 -2 1.5
+        </span>
+        <span id="typo2">Fallback timing
+          time = 00:04.000, 2.000
+          syllables = abc ???
+        </span>
+      </body>
+    )";
+    CssSubDocument doc = CssSubParser::Parse(bomDoc);
+    assert(doc.cues.size() == 2);
+    assert(doc.cues[0].rawText == "Equation 1 + 1 = 2");
+    assert(doc.cues[0].syllables.size() == 2);
+    assert(doc.cues[0].syllables[0].relEndMs == 500);
+    assert(doc.cues[1].rawText == "Fallback timing");
+    assert(doc.cues[1].syllables.size() == 1);
+    assert(doc.cues[1].syllables[0].relEndMs - doc.cues[1].syllables[0].relStartMs == 2000);
   }
 
   std::cout << "CssSubResilienceTests: ALL PASSED\\n";

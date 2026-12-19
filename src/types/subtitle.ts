@@ -95,7 +95,7 @@ export interface SvgCue {
 export interface ParseDiagnostic {
   line: number;
   message: string;
-  severity: 'error' | 'warning';
+  severity: 'error' | 'warning' | 'info';
 }
 
 export interface CssSubDocument {

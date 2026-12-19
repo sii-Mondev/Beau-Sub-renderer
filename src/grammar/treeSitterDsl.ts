@@ -694,9 +694,18 @@ export function normalizeSexpr(sexpr: string): string {
     .trim();
 }
 
-export function parseCorpusSuite(corpusSource: string): CorpusTestCase[] {
+interface LocatedCorpusCase extends CorpusTestCase {
+  inputStartLine: number;
+  inputEndLine: number;
+  rawInput: string;
+}
+
+function locateCorpusCases(corpusSource: string): {
+  lines: string[];
+  cases: LocatedCorpusCase[];
+} {
   const lines = corpusSource.replace(/\r\n/g, '\n').split('\n');
-  const tests: CorpusTestCase[] = [];
+  const cases: LocatedCorpusCase[] = [];
   let i = 0;
 
   while (i < lines.length) {
@@ -718,11 +727,13 @@ export function parseCorpusSuite(corpusSource: string): CorpusTestCase[] {
         else if (nl) filteredName.push(nl);
       }
 
+      const inputStartLine = i;
       const inputLines: string[] = [];
       while (i < lines.length && !/^-{3,}\s*$/.test(lines[i])) {
         inputLines.push(lines[i]);
         i++;
       }
+      const inputEndLine = i;
       if (i < lines.length && /^-{3,}\s*$/.test(lines[i])) i++;
 
       const expectedLines: string[] = [];
@@ -731,24 +742,61 @@ export function parseCorpusSuite(corpusSource: string): CorpusTestCase[] {
         i++;
       }
 
-      // Trim a single trailing blank line before next === divider
-      while (inputLines.length > 0 && inputLines[inputLines.length - 1] === '' && expectedLines.length > 0) {
-        break;
-      }
-
-      tests.push({
-        name: filteredName.join(' ') || `Test #${tests.length + 1}`,
-        input: inputLines.join('\n').trim(),
+      const rawInput = inputLines.join('\n');
+      cases.push({
+        name: filteredName.join(' ') || `Test #${cases.length + 1}`,
+        input: rawInput.trim(),
+        rawInput,
         expectedSexpr: expectedLines.join('\n').trim(),
         expectError,
         skip,
+        inputStartLine,
+        inputEndLine,
       });
     } else {
       i++;
     }
   }
 
-  return tests;
+  return { lines, cases };
+}
+
+export function parseCorpusSuite(corpusSource: string): CorpusTestCase[] {
+  return locateCorpusCases(corpusSource).cases.map(
+    ({ name, input, expectedSexpr, expectError, skip }) => ({
+      name,
+      input,
+      expectedSexpr,
+      expectError,
+      skip,
+    })
+  );
+}
+
+export function getCorpusCaseRawInput(
+  corpusSource: string,
+  caseIndex: number
+): string {
+  const { cases } = locateCorpusCases(corpusSource);
+  return cases[caseIndex]?.rawInput ?? '';
+}
+
+export function updateCorpusCaseInput(
+  corpusSource: string,
+  caseIndex: number,
+  nextInput: string
+): string {
+  const { lines, cases } = locateCorpusCases(corpusSource);
+  const target = cases[caseIndex];
+  if (!target) return corpusSource;
+
+  const replacementLines = nextInput.replace(/\r\n/g, '\n').split('\n');
+  const nextLines = [
+    ...lines.slice(0, target.inputStartLine),
+    ...replacementLines,
+    ...lines.slice(target.inputEndLine),
+  ];
+  return nextLines.join('\n');
 }
 
 export function runCorpusSuite(

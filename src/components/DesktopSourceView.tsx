@@ -61,7 +61,7 @@ export const DesktopSourceView: React.FC<DesktopSourceViewProps> = ({
             Windows Desktop C++20 &amp; libcssub Source Bundle
           </h1>
           <p className="text-sm text-[#57534E]">
-            SDL3 OpenGL ES 3.0 · FriBidi · HarfBuzz · FreeType · KissFFT · NanoSVG ·
+            SDL3 OpenGL ES 3.0 · FriBidi · HarfBuzz · FreeType · KissFFT · ThorVG ·
             CMake libcssub C ABI + vcpkg ({files.length} files + fonts in ZIP)
           </p>
         </div>

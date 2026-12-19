@@ -84,16 +84,23 @@ export const GRAMMAR_PRESETS: GrammarPreset[] = [
     )),
 
     doctype_declaration: $ => seq(
-      '<doctype',
-      field('format', $.identifier),
+      token(/<!?[dD][oO][cC][tT][yY][pP][eE]/),
+      optional('='),
+      field('format', choice($.quoted_string, $.identifier)),
+      optional('/'),
       '>',
     ),
 
     meta_declaration: $ => seq(
-      '<meta',
-      field('key', $.identifier),
-      '=',
-      field('value', $.attr_unquoted),
+      token(/<[mM][eE][tT][aA]/),
+      repeat(seq(
+        field('key', $.identifier),
+        optional(seq(
+          '=',
+          field('value', choice($.quoted_string, $.attr_unquoted)),
+        )),
+      )),
+      optional('/'),
       '>',
     ),
 
@@ -126,12 +133,12 @@ export const GRAMMAR_PRESETS: GrammarPreset[] = [
       field('value', choice($.quoted_string, $.attr_unquoted)),
     ),
 
-    cue_text: $ => /(?!\\s*(?:time|syllable|syllabletime)\\s*=)[^\\r\\n<]+/,
+    cue_text: $ => /(?!\\s*(?:time|(?:syll?ab(?:le|el|l)?s?|sylb?|sylla|syllble|sllable)(?:[-_]*(?:times?|tim|tme|tiem|t))?)\\s*=)[^\\r\\n<]+/i,
 
     cue_property: $ => choice(
       $.time_property,
-      $.syllable_property,
       $.syllabletime_property,
+      $.syllable_property,
     ),
 
     svg_property: $ => choice(
@@ -155,16 +162,20 @@ export const GRAMMAR_PRESETS: GrammarPreset[] = [
       ),
     ),
 
+    _syllable_key: $ => /(?:syll?ab(?:le|el|l)?s?|sylb?|sylla|syllble|sllable)/i,
+    _syllable_time_key: $ => /(?:syll?ab(?:le|el|l)?s?|sylb?|sylla|sllable)[-_]*(?:times?|tim|tme|tiem|t)/i,
+    ignored_syllable_token: $ => /(?!\\s*(?:time|layer|z-index|[A-Za-z_-]+)\\s*=)[^\\s<]+/i,
+
     syllable_property: $ => seq(
-      'syllable',
+      $._syllable_key,
       '=',
-      repeat1(field('count', $.integer)),
+      repeat(choice(field('count', $.integer), $.ignored_syllable_token)),
     ),
 
     syllabletime_property: $ => seq(
-      'syllabletime',
+      $._syllable_time_key,
       '=',
-      repeat1(field('duration', $.number)),
+      repeat(choice(field('duration', $.number), $.ignored_syllable_token)),
     ),
 
     styles_block: $ => seq(
@@ -191,11 +202,11 @@ export const GRAMMAR_PRESETS: GrammarPreset[] = [
     css_property_name: $ => /[a-z-]+/,
     css_value: $ => /[^;\\r\\n}]+/,
     timestamp: $ => /\\d+(?::\\d+)?(?::\\d+)?(?:\\.\\d+)?/,
-    integer: $ => /\\d+/,
+    integer: $ => /\\d+(?![.\\d])/,
     number: $ => /\\d+(?:\\.\\d+)?/,
     signed_number: $ => /-?\\d+(?:\\.\\d+)?/,
     identifier: $ => /[A-Za-z_][\\w-]*/,
-    attr_unquoted: $ => /[^\\s>]+/,
+    attr_unquoted: $ => /[^\\s/>]+/,
     quoted_string: $ => choice(/"[^"]*"/, /'[^']*'/),
   },
 });`,
@@ -393,6 +404,50 @@ Timed SVG Cue with CSS Shape, Layer Ordering & svg-rotate / svg-swing
       (css_declaration
         property: (css_property_name)
         value: (css_value)))))
+
+================================================================================
+Forgiving Doctype, Ignored Meta Charset & Fuzzy Optional Syllable Typos
+================================================================================
+<DOCTYPE = "CSSUB">
+<meta charset =utf8 />
+
+<body>
+<span id="cue#typo" class="body">Equation 1 + 1 = 2
+  time = 00:01.00, 2.000
+  sylable = 2 oops 4
+  syllabel_time = 0.4 bad 0.6
+</span>
+</body>
+--------------------------------------------------------------------------------
+(source_file
+  (doctype_declaration
+    format: (quoted_string))
+  (meta_declaration
+    key: (identifier)
+    value: (attr_unquoted))
+  (body_block
+    (cue_span
+      (attribute
+        name: (identifier)
+        value: (quoted_string))
+      (attribute
+        name: (identifier)
+        value: (quoted_string))
+      text: (cue_text)
+      (cue_property
+        (time_property
+          start: (timestamp)
+          duration: (number)))
+      (cue_property
+        (syllable_property
+          count: (integer)
+          (ignored_syllable_token)
+          count: (integer)))
+      (cue_property
+        (syllabletime_property
+          duration: (number)
+          (ignored_syllable_token)
+          duration: (number))))))
 
 ================================================================================
 Unclosed Span Tag Expects Error
