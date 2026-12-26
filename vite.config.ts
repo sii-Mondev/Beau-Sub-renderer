@@ -34,7 +34,7 @@ export default defineConfig(() => {
       },
     },
     optimizeDeps: {
-      exclude: ['harfbuzzjs'],
+      exclude: ['harfbuzzjs', '@ffmpeg/ffmpeg', '@ffmpeg/util', '@ffmpeg/core'],
     },
     server: {
       // HMR is disabled in AI Studio via DISABLE_HMR env var.

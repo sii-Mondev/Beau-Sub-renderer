@@ -30,6 +30,7 @@ interface ShaderLabViewProps {
   onSeek: (ms: number) => void;
   audioMode: AudioSourceMode;
   audioBands: AudioBandLevels;
+  hasVideo?: boolean;
   onAudioModeChange: (mode: AudioSourceMode) => void;
   onAudioFileSelect: (file: File) => void;
 }
@@ -48,6 +49,7 @@ export const ShaderLabView: React.FC<ShaderLabViewProps> = ({
   onSeek,
   audioMode,
   audioBands,
+  hasVideo = false,
   onAudioModeChange,
   onAudioFileSelect,
 }) => {
@@ -108,6 +110,7 @@ export const ShaderLabView: React.FC<ShaderLabViewProps> = ({
                   ['synth', 'Beat'],
                   ['file', 'File'],
                   ['mic', 'Mic'],
+                  ...(hasVideo ? ([['video', 'Video']] as [AudioSourceMode, string][]) : []),
                 ] as [AudioSourceMode, string][]
               ).map(([mode, label]) => (
                 <button

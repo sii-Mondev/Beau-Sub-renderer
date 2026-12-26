@@ -1,4 +1,5 @@
 import {
+  evaluateKeyframePosition,
   evaluateSvgEffect,
   resolveCueLayer,
   resolveSvgLayer,
@@ -14,12 +15,22 @@ import {
 import type {
   AudioBandLevels,
   BackdropPattern,
+  KeyframeStop,
   ShaderUniformParams,
   StyleRule,
   SubtitleCue,
   SvgCue,
   VectorOverlayConfig,
 } from '../types/subtitle';
+import {
+  RUBY_FONT_SCALE,
+  computeHorizontalRubyPlacements,
+  computeVerticalCueLayout,
+  resolveEffectiveWritingMode,
+  shouldRotateCharInVertical,
+  type RubyAnnotationPlacement,
+  type SyllableSpan1D,
+} from './cueLayout';
 import type { WasmTextPipeline } from './wasmTextPipeline';
 
 const PATTERN_INDEX: Record<BackdropPattern, number> = {
@@ -28,6 +39,92 @@ const PATTERN_INDEX: Record<BackdropPattern, number> = {
   'radial-reticle': 2,
   'chroma-gradient': 3,
 };
+
+/**
+ * Shared placement helper for WebGL2 and Canvas2D fallback renderers.
+ * Respects CSS @keyframes trajectories and \an1..\an9 horizontal/vertical anchor points
+ * when explicit (left/top) or animated keyframes are present; otherwise falls back to
+ * stacked bottomMargin layout.
+ */
+export function resolveTextCuePlacement(
+  width: number,
+  height: number,
+  resScale: number,
+  totalWidth: number,
+  scaledFontPx: number,
+  fitScale: number,
+  stackIdx: number,
+  timeMs: number,
+  cue: SubtitleCue,
+  style: StyleRule,
+  keyframes?: Record<string, KeyframeStop[]>
+): { cursorX: number; baselineY: number; opacity: number; blurPx: number } {
+  const kfPos = evaluateKeyframePosition(
+    timeMs,
+    cue.startMs,
+    cue.endMs,
+    style,
+    keyframes
+  );
+  const opacity =
+    kfPos?.opacity !== undefined
+      ? Math.max(0, Math.min(1, kfPos.opacity))
+      : style.opacity !== undefined
+        ? Math.max(0, Math.min(1, style.opacity))
+        : 1;
+  const blurPx =
+    kfPos?.blurPx !== undefined
+      ? Math.max(0, kfPos.blurPx)
+      : style.filterBlurPx !== undefined
+        ? Math.max(0, style.filterBlurPx)
+        : 0;
+
+  const hasExplicitPos =
+    kfPos?.x !== undefined ||
+    kfPos?.y !== undefined ||
+    style.x !== undefined ||
+    style.y !== undefined;
+
+  if (hasExplicitPos) {
+    const anchorX = (kfPos?.x ?? style.x ?? 0.5) * width;
+    const anchorY = (kfPos?.y ?? style.y ?? 0.5) * height;
+
+    let cursorX = anchorX - totalWidth * 0.5;
+    if (style.align === 'left') cursorX = anchorX;
+    if (style.align === 'right') cursorX = anchorX - totalWidth;
+
+    const lineAscent = scaledFontPx * fitScale * 0.85;
+    let baselineY = anchorY;
+    if (style.verticalAlign === 'top') {
+      baselineY = anchorY + lineAscent;
+    } else if (style.verticalAlign === 'middle') {
+      baselineY = anchorY + lineAscent * 0.45;
+    }
+
+    return {
+      cursorX,
+      baselineY,
+      opacity,
+      blurPx,
+    };
+  }
+
+  let cursorX = (width - totalWidth) * 0.5;
+  if (style.align === 'left') cursorX = width * 0.08;
+  if (style.align === 'right') cursorX = width * 0.92 - totalWidth;
+  cursorX = Math.max(width * 0.04, Math.min(width * 0.96 - totalWidth, cursorX));
+
+  const minBaselineY = scaledFontPx * fitScale * 1.15;
+  const baselineY = Math.max(
+    minBaselineY,
+    Math.min(
+      height - 16 * resScale,
+      height - (style.bottomMargin + stackIdx * (style.fontSize * 1.35)) * resScale
+    )
+  );
+
+  return { cursorX, baselineY, opacity, blurPx };
+}
 
 export function hexToRgba(
   hex: string,
@@ -469,7 +566,8 @@ export class WebGLSubtitleRenderer {
       VectorOverlayConfig,
       'enabled' | 'x' | 'y' | 'scale' | 'opacity' | 'audioScaleReact'
     >,
-    activeSvgCues: SvgCue[] = []
+    activeSvgCues: SvgCue[] = [],
+    keyframes: Record<string, KeyframeStop[]> = {}
   ): { renderedGlyphs: number } {
     if (this.isContextLost() || width <= 0 || height <= 0) {
       return { renderedGlyphs: 0 };
@@ -560,8 +658,16 @@ export class WebGLSubtitleRenderer {
         const style = styles[item.svgCue.selector] ?? styles.body;
         const scale = style?.svgScale ?? 1.0;
         const baseOpacity = style?.svgOpacity ?? 1.0;
-        const cxNorm = style?.x ?? 0.5;
-        const cyNorm = style?.y ?? 0.5;
+        const kfPos = evaluateKeyframePosition(
+          timeMs,
+          item.svgCue.startMs,
+          item.svgCue.endMs,
+          style,
+          keyframes
+        );
+        const cxNorm = kfPos?.x ?? style?.x ?? 0.5;
+        const cyNorm = kfPos?.y ?? style?.y ?? 0.5;
+        const kfOpacity = kfPos?.opacity ?? 1.0;
         const evalRes = evaluateSvgEffect(
           timeMs,
           item.svgCue.startMs,
@@ -583,7 +689,7 @@ export class WebGLSubtitleRenderer {
           drawY,
           drawW,
           drawH,
-          Math.max(0, Math.min(1, baseOpacity * evalRes.alpha)),
+          Math.max(0, Math.min(1, baseOpacity * kfOpacity * evalRes.alpha)),
           evalRes.rotationRad
         );
         continue;
@@ -595,91 +701,320 @@ export class WebGLSubtitleRenderer {
       const style = styles[cue.selector] ?? styles.body;
       if (!style) continue;
 
-      const shaped = pipeline.shapeCue(cue, style);
+      const shaped = pipeline.hasLoadedFonts() ? pipeline.shapeCue(cue, style) : [];
       if (shaped.length === 0) continue;
 
       const scaledFontPx = style.fontSize * resScale;
-      const rawTotalWidth = shaped.reduce((acc, g) => acc + g.xAdvance * resScale, 0);
-      const maxLineWidth = width * 0.92;
-      const fitScale =
-        rawTotalWidth > maxLineWidth && rawTotalWidth > 0
-          ? maxLineWidth / rawTotalWidth
-          : 1.0;
-      const totalWidth = rawTotalWidth * fitScale;
-      const glyphScale = (scaledFontPx / rasterPx) * fitScale;
-
-      let cursorX = (width - totalWidth) * 0.5;
-      if (style.align === 'left') cursorX = width * 0.08;
-      if (style.align === 'right') cursorX = width * 0.92 - totalWidth;
-      cursorX = Math.max(width * 0.04, Math.min(width * 0.96 - totalWidth, cursorX));
-
-      const minBaselineY = scaledFontPx * fitScale * 1.15;
-      const baselineY = Math.max(
-        minBaselineY,
-        Math.min(
-          height - 16 * resScale,
-          height -
-            (style.bottomMargin + item.stackIdx * (style.fontSize * 1.35)) * resScale
-        )
-      );
-
+      const writingMode = resolveEffectiveWritingMode(cue, style);
       let count = 0;
-      for (let i = 0; i < shaped.length && count < this.maxInstances; i++) {
-        const sg = shaped[i];
-        const glyph = pipeline.getOrRasterizeGlyph(
-          style.fontFamily,
-          sg.glyphId,
-          rasterPx,
-          Boolean(sg.isMissingGlyph)
-        );
+      let cueOpacity = 1;
+      let cueBlurPx = 0;
+      let fitScale = 1.0;
 
-        const anim = pipeline.evaluateGlyphAnimationWasm(
-          timeSec,
-          i,
-          shaped.length,
-          sg.sylStartSec,
-          sg.sylEndSec,
-          cue.startMs / 1000,
-          cue.endMs / 1000,
-          style.effect,
-          style.effectIntensity,
-          style.effectSpeed
-        );
+      const pushInstance = (
+        x: number,
+        y: number,
+        w: number,
+        h: number,
+        glyph: { u0: number; v0: number; u1: number; v1: number },
+        karaokeProgress: number,
+        glowIntensity: number,
+        alpha: number,
+        chromaSplit: number,
+        rot: number,
+        scale: number
+      ) => {
+        if (count >= this.maxInstances) return;
+        const base = count * 14;
+        this.instanceData[base + 0] = x;
+        this.instanceData[base + 1] = y;
+        this.instanceData[base + 2] = w;
+        this.instanceData[base + 3] = h;
+        this.instanceData[base + 4] = glyph.u0;
+        this.instanceData[base + 5] = glyph.v0;
+        this.instanceData[base + 6] = glyph.u1;
+        this.instanceData[base + 7] = glyph.v1;
+        this.instanceData[base + 8] = karaokeProgress;
+        this.instanceData[base + 9] = glowIntensity;
+        this.instanceData[base + 10] = alpha;
+        this.instanceData[base + 11] = chromaSplit;
+        this.instanceData[base + 12] = rot;
+        this.instanceData[base + 13] = scale;
+        count++;
+      };
 
-        if (glyph && glyph.width > 0 && glyph.height > 0) {
-          const x =
-            cursorX +
-            (sg.xOffset * resScale * fitScale + glyph.bearingX * glyphScale) +
-            anim.dx * resScale * fitScale;
-          const y =
-            baselineY -
-            (sg.yOffset * resScale * fitScale + glyph.bearingY * glyphScale) +
-            anim.dy * resScale * fitScale;
+      const pushRubyBatch = (rubies: RubyAnnotationPlacement[]) => {
+        for (const ruby of rubies) {
+          if (count >= this.maxInstances) break;
+          const rubyStyle: StyleRule = {
+            ...style,
+            fontSize: style.fontSize * fitScale * RUBY_FONT_SCALE,
+            letterSpacing: 0,
+          };
+          const rubyShaped = pipeline.shapeCue(
+            {
+              id: `${cue.id}-rt-${ruby.syllableIndex}`,
+              startMs: cue.startMs,
+              endMs: cue.endMs,
+              selector: cue.selector,
+              rawText: ruby.text,
+              syllables: [],
+            },
+            rubyStyle
+          );
+          if (rubyShaped.length === 0) continue;
+
+          const rubyGlyphScale = (ruby.fontPx / rasterPx);
+          const anim = pipeline.evaluateGlyphAnimationWasm(
+            timeSec,
+            ruby.syllableIndex,
+            Math.max(1, cue.syllables.length),
+            ruby.sylStartSec,
+            ruby.sylEndSec,
+            cue.startMs / 1000,
+            cue.endMs / 1000,
+            style.effect,
+            style.effectIntensity,
+            style.effectSpeed
+          );
+
+          if (ruby.isVertical) {
+            const stepY = ruby.fontPx * 1.04;
+            const totalH = rubyShaped.length * stepY;
+            let ry = ruby.anchorY - totalH * 0.5;
+            for (const rsg of rubyShaped) {
+              if (count >= this.maxInstances) break;
+              const rg = pipeline.getOrRasterizeGlyph(
+                style.fontFamily,
+                rsg.glyphId,
+                rasterPx,
+                Boolean(rsg.isMissingGlyph)
+              );
+              if (rg && rg.width > 0 && rg.height > 0 && !rsg.isWhitespace) {
+                const w = rg.width * rubyGlyphScale;
+                const h = rg.height * rubyGlyphScale;
+                const rotRad = shouldRotateCharInVertical(rsg.textChar ?? '')
+                  ? Math.PI * 0.5
+                  : 0;
+                pushInstance(
+                  ruby.centerX - w * 0.5 + anim.dx * resScale * fitScale * RUBY_FONT_SCALE,
+                  ry + stepY * 0.5 - h * 0.5 + anim.dy * resScale * fitScale * RUBY_FONT_SCALE,
+                  w,
+                  h,
+                  rg,
+                  anim.karaokeProgress,
+                  anim.glowIntensity * 0.85,
+                  anim.alpha * cueOpacity,
+                  anim.chromaSplit * 0.6,
+                  anim.rot + rotRad,
+                  anim.scale
+                );
+              }
+              ry += stepY;
+            }
+          } else {
+            const totalW = rubyShaped.reduce((acc, g) => acc + g.xAdvance * resScale, 0);
+            let rx = ruby.centerX - totalW * 0.5;
+            for (const rsg of rubyShaped) {
+              if (count >= this.maxInstances) break;
+              const rg = pipeline.getOrRasterizeGlyph(
+                style.fontFamily,
+                rsg.glyphId,
+                rasterPx,
+                Boolean(rsg.isMissingGlyph)
+              );
+              if (rg && rg.width > 0 && rg.height > 0 && !rsg.isWhitespace) {
+                const x =
+                  rx +
+                  rsg.xOffset * resScale +
+                  rg.bearingX * rubyGlyphScale +
+                  anim.dx * resScale * fitScale * RUBY_FONT_SCALE;
+                const y =
+                  ruby.anchorY -
+                  rsg.yOffset * resScale -
+                  rg.bearingY * rubyGlyphScale +
+                  anim.dy * resScale * fitScale * RUBY_FONT_SCALE;
+                pushInstance(
+                  x,
+                  y,
+                  rg.width * rubyGlyphScale,
+                  rg.height * rubyGlyphScale,
+                  rg,
+                  anim.karaokeProgress,
+                  anim.glowIntensity * 0.85,
+                  anim.alpha * cueOpacity,
+                  anim.chromaSplit * 0.6,
+                  anim.rot,
+                  anim.scale
+                );
+              }
+              rx += rsg.xAdvance * resScale;
+            }
+          }
+        }
+      };
+
+      if (writingMode === 'vertical-rl') {
+        const vLayout = computeVerticalCueLayout({
+          width,
+          height,
+          resScale,
+          scaledFontPx,
+          stackIdx: item.stackIdx,
+          timeMs,
+          cue,
+          style,
+          keyframes,
+          items: shaped.map((sg) => ({
+            syllableIndex: sg.syllableIndex,
+            textChar: sg.textChar ?? '',
+            isWhitespace: sg.isWhitespace,
+          })),
+        });
+        fitScale = vLayout.fitScale;
+        cueOpacity = vLayout.opacity;
+        cueBlurPx = vLayout.blurPx;
+        const glyphScale = (scaledFontPx / rasterPx) * fitScale;
+
+        for (let i = 0; i < shaped.length && count < this.maxInstances; i++) {
+          const sg = shaped[i];
+          const off = vLayout.itemOffsets[i];
+          if (!off || sg.isWhitespace) continue;
+          const glyph = pipeline.getOrRasterizeGlyph(
+            style.fontFamily,
+            sg.glyphId,
+            rasterPx,
+            Boolean(sg.isMissingGlyph)
+          );
+          if (!glyph || glyph.width <= 0 || glyph.height <= 0) continue;
+          const anim = pipeline.evaluateGlyphAnimationWasm(
+            timeSec,
+            i,
+            shaped.length,
+            sg.sylStartSec,
+            sg.sylEndSec,
+            cue.startMs / 1000,
+            cue.endMs / 1000,
+            style.effect,
+            style.effectIntensity,
+            style.effectSpeed
+          );
           const w = glyph.width * glyphScale;
           const h = glyph.height * glyphScale;
-
-          const base = count * 14;
-          this.instanceData[base + 0] = x;
-          this.instanceData[base + 1] = y;
-          this.instanceData[base + 2] = w;
-          this.instanceData[base + 3] = h;
-
-          this.instanceData[base + 4] = glyph.u0;
-          this.instanceData[base + 5] = glyph.v0;
-          this.instanceData[base + 6] = glyph.u1;
-          this.instanceData[base + 7] = glyph.v1;
-
-          this.instanceData[base + 8] = anim.karaokeProgress;
-          this.instanceData[base + 9] = anim.glowIntensity;
-          this.instanceData[base + 10] = anim.alpha;
-          this.instanceData[base + 11] = anim.chromaSplit;
-
-          this.instanceData[base + 12] = anim.rot;
-          this.instanceData[base + 13] = anim.scale;
-          count++;
+          pushInstance(
+            off.centerX - w * 0.5 + anim.dx * resScale * fitScale,
+            off.centerY - h * 0.5 + anim.dy * resScale * fitScale,
+            w,
+            h,
+            glyph,
+            anim.karaokeProgress,
+            anim.glowIntensity,
+            anim.alpha * cueOpacity,
+            anim.chromaSplit,
+            anim.rot + off.rotRad,
+            anim.scale
+          );
         }
 
-        cursorX += sg.xAdvance * resScale * fitScale;
+        if (vLayout.rubyPlacements.length > 0) {
+          pushRubyBatch(vLayout.rubyPlacements);
+        }
+      } else {
+        const rawTotalWidth = shaped.reduce((acc, g) => acc + g.xAdvance * resScale, 0);
+        const maxLineWidth = width * 0.92;
+        fitScale =
+          rawTotalWidth > maxLineWidth && rawTotalWidth > 0
+            ? maxLineWidth / rawTotalWidth
+            : 1.0;
+        const totalWidth = rawTotalWidth * fitScale;
+        const glyphScale = (scaledFontPx / rasterPx) * fitScale;
+
+        const placed = resolveTextCuePlacement(
+          width,
+          height,
+          resScale,
+          totalWidth,
+          scaledFontPx,
+          fitScale,
+          item.stackIdx,
+          timeMs,
+          cue,
+          style,
+          keyframes
+        );
+        cueOpacity = placed.opacity;
+        cueBlurPx = placed.blurPx;
+        let cursorX = placed.cursorX;
+        const baselineY = placed.baselineY;
+        const sylSpans: SyllableSpan1D[] = [];
+
+        for (let i = 0; i < shaped.length && count < this.maxInstances; i++) {
+          const sg = shaped[i];
+          const advPx = sg.xAdvance * resScale * fitScale;
+          if (!sg.isWhitespace) {
+            sylSpans.push({
+              syllableIndex: sg.syllableIndex,
+              start: cursorX,
+              end: cursorX + advPx,
+            });
+          }
+
+          const glyph = pipeline.getOrRasterizeGlyph(
+            style.fontFamily,
+            sg.glyphId,
+            rasterPx,
+            Boolean(sg.isMissingGlyph)
+          );
+
+          const anim = pipeline.evaluateGlyphAnimationWasm(
+            timeSec,
+            i,
+            shaped.length,
+            sg.sylStartSec,
+            sg.sylEndSec,
+            cue.startMs / 1000,
+            cue.endMs / 1000,
+            style.effect,
+            style.effectIntensity,
+            style.effectSpeed
+          );
+
+          if (glyph && glyph.width > 0 && glyph.height > 0) {
+            const x =
+              cursorX +
+              (sg.xOffset * resScale * fitScale + glyph.bearingX * glyphScale) +
+              anim.dx * resScale * fitScale;
+            const y =
+              baselineY -
+              (sg.yOffset * resScale * fitScale + glyph.bearingY * glyphScale) +
+              anim.dy * resScale * fitScale;
+            pushInstance(
+              x,
+              y,
+              glyph.width * glyphScale,
+              glyph.height * glyphScale,
+              glyph,
+              anim.karaokeProgress,
+              anim.glowIntensity,
+              anim.alpha * cueOpacity,
+              anim.chromaSplit,
+              anim.rot,
+              anim.scale
+            );
+          }
+
+          cursorX += advPx;
+        }
+
+        const rubies = computeHorizontalRubyPlacements({
+          cue,
+          spans: sylSpans,
+          baselineY,
+          baseFontPx: scaledFontPx * fitScale,
+        });
+        if (rubies.length > 0) {
+          pushRubyBatch(rubies);
+        }
       }
 
       if (count === 0) continue;
@@ -726,10 +1061,11 @@ export class WebGLSubtitleRenderer {
       gl.uniform4f(gl.getUniformLocation(glyphProg, 'u_karaokeColor'), ...karCol);
       gl.uniform4f(gl.getUniformLocation(glyphProg, 'u_outlineColor'), ...outCol);
       gl.uniform4f(gl.getUniformLocation(glyphProg, 'u_shadowColor'), ...shCol);
+      const blurBoost = cueBlurPx * resScale;
       gl.uniform1f(gl.getUniformLocation(glyphProg, 'u_outlineWidth'), style.outlineWidth);
       gl.uniform1f(
         gl.getUniformLocation(glyphProg, 'u_outlineSoftness'),
-        uniformParams.outlineSoftness
+        uniformParams.outlineSoftness + blurBoost * 0.25
       );
       gl.uniform2f(
         gl.getUniformLocation(glyphProg, 'u_shadowOffset'),
@@ -738,7 +1074,7 @@ export class WebGLSubtitleRenderer {
       );
       gl.uniform1f(
         gl.getUniformLocation(glyphProg, 'u_glowRadius'),
-        uniformParams.glowRadius
+        uniformParams.glowRadius + blurBoost * 0.6
       );
       gl.uniform1f(
         gl.getUniformLocation(glyphProg, 'u_chromaOffset'),

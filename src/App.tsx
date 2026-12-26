@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Braces, Download, Layers } from 'lucide-react';
+import { AssConverterView } from './components/AssConverterView';
 import { DesktopSourceView } from './components/DesktopSourceView';
 import { DialogLinesEditor } from './components/DialogLinesEditor';
 import { GrammarLabView } from './components/GrammarLabView';
@@ -8,6 +9,12 @@ import { TimestampSeekbar } from './components/TimestampSeekbar';
 import { WebGLViewport } from './components/WebGLViewport';
 import { AudioReactiveEngine } from './engine/audioReactiveEngine';
 import { DEFAULT_BAUHAUS_SVG } from './engine/vectorOverlayRasterizer';
+import {
+  INITIAL_VIDEO_STATE,
+  resolveTimelineDurationMs,
+  VideoPreviewController,
+} from './engine/videoPreviewController';
+import { DynamicFontLoader } from './engine/dynamicFontLoader';
 import { WasmTextPipeline } from './engine/wasmTextPipeline';
 import { downloadCppSourceZip } from './export/cppProjectGenerator';
 import { GRAMMAR_PRESETS } from './grammar/csSubGrammarPresets';
@@ -24,10 +31,12 @@ import { GLYPH_FRAG_SRC } from './shaders/glslShaders';
 import type {
   AudioBandLevels,
   AudioSourceMode,
+  BackdropMode,
   BackdropPattern,
   BottomWorkspaceTab,
   CssSubDocument,
   KaraokeSyllable,
+  LoadedCustomFont,
   ResolutionPreset,
   ShaderUniformParams,
   StudioView,
@@ -35,6 +44,7 @@ import type {
   SubtitleCue,
   SvgCue,
   VectorOverlayConfig,
+  VideoPreviewState,
 } from './types/subtitle';
 
 const STORAGE_CSSUB_KEY = 'csSub.source.v2';
@@ -165,8 +175,24 @@ export default function App() {
   const [svgError, setSvgError] = useState<string | null>(null);
 
   const pipelineRef = useRef<WasmTextPipeline>(new WasmTextPipeline());
+  const fontLoaderRef = useRef<DynamicFontLoader>(new DynamicFontLoader());
+  const [customFonts, setCustomFonts] = useState<LoadedCustomFont[]>([]);
+  const [fontRev, setFontRev] = useState(0);
+  const [fontUploadError, setFontUploadError] = useState<string | null>(null);
   const [wasmReady, setWasmReady] = useState(false);
   const [wasmError, setWasmError] = useState<string | null>(null);
+
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const videoControllerRef = useRef<VideoPreviewController | null>(null);
+  if (!videoControllerRef.current) {
+    videoControllerRef.current = new VideoPreviewController();
+  }
+  const rawVideoFileRef = useRef<File | null>(null);
+  const transcodeAttemptedRef = useRef<boolean>(false);
+  const [videoState, setVideoState] = useState<VideoPreviewState>(INITIAL_VIDEO_STATE);
+  const [backdropMode, setBackdropMode] = useState<BackdropMode>('pattern');
+  const hasVideoReady =
+    videoState.status === 'ready' && Boolean(videoState.sourceUrl);
 
   const showToast = useCallback((msg: string) => {
     setToastMsg(msg);
@@ -204,12 +230,52 @@ export default function App() {
     };
   }, []);
 
-  // Cleanup audio context on unmount
+  // Subscribe to dynamic font loader updates & cleanup session resources on unmount
   useEffect(() => {
+    const loader = fontLoaderRef.current;
+    const unsubscribe = loader.subscribe(() => {
+      setCustomFonts(loader.getFonts());
+    });
     return () => {
+      unsubscribe();
+      loader.clearAll(pipelineRef.current);
       audioEngineRef.current?.dispose();
+      videoControllerRef.current?.dispose();
     };
   }, []);
+
+  // Dynamically load @font-face declarations into document.fonts & HarfBuzz before rendering cues
+  useEffect(() => {
+    if (!wasmReady) return;
+    const fontFaces = doc.fontFaces;
+    if (!fontFaces || fontFaces.length === 0) return;
+
+    let active = true;
+    void fontLoaderRef.current
+      .syncDocumentFontFaces(fontFaces, pipelineRef.current)
+      .then((res) => {
+        if (!active) return;
+        if (res.changed) {
+          setCustomFonts(fontLoaderRef.current.getFonts());
+          setFontRev((r) => r + 1);
+        }
+        if (res.errors.length > 0) {
+          setFontUploadError(res.errors[0]);
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [wasmReady, doc.fontFaces]);
+
+  useEffect(() => {
+    const url = videoState.sourceUrl;
+    return () => {
+      if (url) {
+        URL.revokeObjectURL(url);
+      }
+    };
+  }, [videoState.sourceUrl]);
 
   // Continuous audio FFT sampling loop while audio input is active or decaying
   useEffect(() => {
@@ -263,6 +329,9 @@ export default function App() {
       if (!engine) return;
       setAudioError(null);
       try {
+        if (nextMode === 'video' && videoRef.current) {
+          engine.attachVideoElement(videoRef.current);
+        }
         await engine.setMode(nextMode);
         setAudioMode(nextMode);
       } catch (err) {
@@ -306,13 +375,205 @@ export default function App() {
     });
   }, []);
 
-  const durationMs = useMemo(() => {
+  const cueDurationMs = useMemo(() => {
     const maxTextEnd = doc.cues.reduce((acc, c) => Math.max(acc, c.endMs), 0);
     const maxSvgEnd = (doc.svgCues ?? []).reduce((acc, s) => Math.max(acc, s.endMs), 0);
     return Math.max(21000, Math.max(maxTextEnd, maxSvgEnd) + 1200);
   }, [doc.cues, doc.svgCues]);
 
-  // Playback animation loop
+  const durationMs = useMemo(
+    () =>
+      resolveTimelineDurationMs(
+        cueDurationMs,
+        hasVideoReady ? videoState.durationMs : null
+      ),
+    [cueDurationMs, hasVideoReady, videoState.durationMs]
+  );
+
+  // Sync playbackRate & loop flags to the HTML5 <video> element
+  useEffect(() => {
+    const el = videoRef.current;
+    if (!el || !hasVideoReady) return;
+    el.playbackRate = playbackRate;
+    el.loop = loopEnabled;
+  }, [playbackRate, loopEnabled, hasVideoReady]);
+
+  // Sync play/pause transitions to the HTML5 <video> element
+  useEffect(() => {
+    const el = videoRef.current;
+    if (!el || !hasVideoReady) return;
+    if (isPlaying) {
+      if (Math.abs(el.currentTime * 1000 - currentTimeMs) > 120) {
+        el.currentTime = Math.max(0, currentTimeMs / 1000);
+      }
+      void el.play().catch(() => {
+        // Autoplay restriction: wait for direct user gesture
+      });
+    } else {
+      el.pause();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isPlaying, hasVideoReady]);
+
+  const handleLoadVideoFile = useCallback(
+    async (file: File) => {
+      const controller = videoControllerRef.current;
+      if (!controller) return;
+      controller.cancel();
+      rawVideoFileRef.current = file;
+      transcodeAttemptedRef.current = false;
+      setIsPlaying(false);
+      setVideoState({
+        ...INITIAL_VIDEO_STATE,
+        fileName: file.name,
+      });
+
+      try {
+        const result = await controller.prepareVideoFile(file, (patch) => {
+          setVideoState((prev) => ({ ...prev, ...patch }));
+        });
+        if (!result) return; // cancelled
+        setVideoState({
+          status: 'ready',
+          sourceUrl: result.url,
+          fileName: file.name,
+          width: 0,
+          height: 0,
+          durationMs: null,
+          progress: 1,
+          remuxed: result.remuxed,
+          message: null,
+          error: null,
+        });
+        setBackdropMode('video');
+        setCurrentTimeMs(0);
+        showToast(
+          result.remuxed
+            ? `Remuxed ${file.name} via FFmpeg WASM`
+            : `Loaded ${file.name}`
+        );
+      } catch (err) {
+        setVideoState({
+          ...INITIAL_VIDEO_STATE,
+          status: 'error',
+          fileName: file.name,
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Unable to load or remux video file.',
+        });
+      }
+    },
+    [showToast]
+  );
+
+  const handleVideoDecodeError = useCallback(async () => {
+    const file = rawVideoFileRef.current;
+    const controller = videoControllerRef.current;
+    if (!file || !controller || transcodeAttemptedRef.current) {
+      setVideoState((prev) => ({
+        ...prev,
+        status: 'error',
+        error: 'Browser could not decode this video stream.',
+      }));
+      return;
+    }
+
+    transcodeAttemptedRef.current = true;
+    setIsPlaying(false);
+    showToast('Codec unsupported — transcoding via FFmpeg WASM');
+    try {
+      const result = await controller.transcodeFallback(file, (patch) => {
+        setVideoState((prev) => ({ ...prev, ...patch }));
+      });
+      if (!result) return;
+      setVideoState({
+        status: 'ready',
+        sourceUrl: result.url,
+        fileName: file.name,
+        width: 0,
+        height: 0,
+        durationMs: null,
+        progress: 1,
+        remuxed: true,
+        message: null,
+        error: null,
+      });
+      setBackdropMode('video');
+      setCurrentTimeMs(0);
+    } catch (err) {
+      setVideoState((prev) => ({
+        ...prev,
+        status: 'error',
+        error:
+          err instanceof Error
+            ? err.message
+            : 'FFmpeg WASM transcode fallback failed.',
+      }));
+    }
+  }, [showToast]);
+
+  const handleCancelVideoJob = useCallback(() => {
+    videoControllerRef.current?.cancel();
+    rawVideoFileRef.current = null;
+    setVideoState(INITIAL_VIDEO_STATE);
+    showToast('Cancelled video conversion');
+  }, [showToast]);
+
+  const handleClearVideo = useCallback(() => {
+    videoControllerRef.current?.cancel();
+    const el = videoRef.current;
+    if (el) {
+      el.pause();
+      el.removeAttribute('src');
+      el.load();
+    }
+    rawVideoFileRef.current = null;
+    transcodeAttemptedRef.current = false;
+    setVideoState(INITIAL_VIDEO_STATE);
+    setBackdropMode('pattern');
+    if (audioMode === 'video') {
+      void handleAudioModeChange('off');
+    }
+    setCurrentTimeMs((prev) => Math.min(prev, cueDurationMs));
+  }, [audioMode, cueDurationMs, handleAudioModeChange]);
+
+  const handleVideoMetadata = useCallback(
+    (meta: { width: number; height: number; durationMs: number }) => {
+      setVideoState((prev) => ({
+        ...prev,
+        width: meta.width,
+        height: meta.height,
+        durationMs: meta.durationMs,
+      }));
+      const el = videoRef.current;
+      if (el) {
+        el.playbackRate = playbackRate;
+        el.loop = loopEnabled;
+      }
+      if (audioMode === 'video' && videoRef.current) {
+        audioEngineRef.current?.attachVideoElement(videoRef.current);
+      }
+    },
+    [playbackRate, loopEnabled, audioMode]
+  );
+
+  const handleVideoEnded = useCallback(() => {
+    if (loopEnabled) {
+      const el = videoRef.current;
+      if (el) {
+        el.currentTime = 0;
+        void el.play().catch(() => {
+          // ignore autoplay error
+        });
+      }
+      setCurrentTimeMs(0);
+    } else {
+      setIsPlaying(false);
+    }
+  }, [loopEnabled]);
+
+  // Playback animation loop (video element acts as authoritative clock when loaded)
   useEffect(() => {
     if (!isPlaying) return;
     let rafId = 0;
@@ -321,42 +582,60 @@ export default function App() {
     const tick = (now: number) => {
       const dt = now - lastTs;
       lastTs = now;
-      setCurrentTimeMs((prev) => {
-        const next = prev + dt * playbackRate;
-        if (next >= durationMs) {
-          if (loopEnabled) return 0;
-          setIsPlaying(false);
-          return durationMs;
-        }
-        return next;
-      });
+      const el = videoRef.current;
+      if (hasVideoReady && el && !el.paused && Number.isFinite(el.currentTime)) {
+        const videoMs = el.currentTime * 1000;
+        setCurrentTimeMs(Math.max(0, Math.min(durationMs, videoMs)));
+      } else {
+        setCurrentTimeMs((prev) => {
+          const next = prev + dt * playbackRate;
+          if (next >= durationMs) {
+            if (loopEnabled) {
+              if (hasVideoReady && el) el.currentTime = 0;
+              return 0;
+            }
+            setIsPlaying(false);
+            return durationMs;
+          }
+          return next;
+        });
+      }
       rafId = requestAnimationFrame(tick);
     };
 
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
-  }, [isPlaying, playbackRate, durationMs, loopEnabled]);
+  }, [isPlaying, playbackRate, durationMs, loopEnabled, hasVideoReady]);
 
   const handleTogglePlay = useCallback(() => {
     setIsPlaying((prev) => {
       if (!prev && currentTimeMs >= durationMs - 10) {
         setCurrentTimeMs(0);
+        if (hasVideoReady && videoRef.current) {
+          videoRef.current.currentTime = 0;
+        }
       }
       return !prev;
     });
-  }, [currentTimeMs, durationMs]);
+  }, [currentTimeMs, durationMs, hasVideoReady]);
 
   const handleSeek = useCallback(
     (ms: number) => {
       const safe = clampTimestampMs(ms);
-      setCurrentTimeMs(Math.max(0, Math.min(durationMs, safe)));
+      const clamped = Math.max(0, Math.min(durationMs, safe));
+      setCurrentTimeMs(clamped);
+      if (hasVideoReady && videoRef.current) {
+        videoRef.current.currentTime = clamped / 1000;
+      }
     },
-    [durationMs]
+    [durationMs, hasVideoReady]
   );
 
   const handleChangeCsSubSource = useCallback((nextSrc: string) => {
     setCsSubSource(nextSrc);
-    const parsed = parseCsSubSource(nextSrc);
+    const parsed = parseCsSubSource(nextSrc, {
+      knownFonts: fontLoaderRef.current.getKnownFamilies(),
+    });
     setDoc(parsed);
     setSelectedCueId((prev) =>
       parsed.cues.some((c) => c.id === prev) ||
@@ -365,6 +644,71 @@ export default function App() {
         : parsed.cues[0]?.id ?? parsed.svgCues[0]?.id ?? null
     );
   }, []);
+
+  const reparseWithCurrentFonts = useCallback((source: string) => {
+    const parsed = parseCsSubSource(source, {
+      knownFonts: fontLoaderRef.current.getKnownFamilies(),
+    });
+    setDoc(parsed);
+  }, []);
+
+  const handleLoadFontFiles = useCallback(
+    async (files: File[]) => {
+      setFontUploadError(null);
+      const res = await fontLoaderRef.current.loadFontFiles(files, pipelineRef.current);
+      setCustomFonts(fontLoaderRef.current.getFonts());
+      if (res.loaded.length > 0) {
+        reparseWithCurrentFonts(csSubSource);
+        setFontRev((r) => r + 1);
+        showToast(
+          res.loaded.length === 1
+            ? `Loaded font "${res.loaded[0].family}"`
+            : `Loaded ${res.loaded.length} custom fonts`
+        );
+      }
+      if (res.rejected.length > 0) {
+        const first = res.rejected[0];
+        setFontUploadError(
+          res.rejected.length === 1
+            ? `${first.fileName}: ${first.reason}`
+            : `${res.rejected.length} files failed (${first.fileName}: ${first.reason})`
+        );
+      }
+    },
+    [csSubSource, reparseWithCurrentFonts, showToast]
+  );
+
+  const handleRemoveFont = useCallback(
+    (normalizedKey: string) => {
+      const removed = fontLoaderRef.current.removeFont(normalizedKey, pipelineRef.current);
+      if (removed) {
+        setCustomFonts(fontLoaderRef.current.getFonts());
+        reparseWithCurrentFonts(csSubSource);
+        setFontRev((r) => r + 1);
+        showToast('Removed session font');
+      }
+    },
+    [csSubSource, reparseWithCurrentFonts, showToast]
+  );
+
+  const handleClearFonts = useCallback(() => {
+    fontLoaderRef.current.clearAll(pipelineRef.current);
+    setCustomFonts([]);
+    setFontUploadError(null);
+    reparseWithCurrentFonts(csSubSource);
+    setFontRev((r) => r + 1);
+    showToast('Cleared all session fonts');
+  }, [csSubSource, reparseWithCurrentFonts, showToast]);
+
+  const handleCopyFontFamily = useCallback(
+    (family: string) => {
+      if (navigator.clipboard?.writeText) {
+        void navigator.clipboard.writeText(family).catch(() => undefined);
+      }
+      showToast(`Copied "${family}"`);
+    },
+    [showToast]
+  );
 
   const commitDocUpdate = useCallback((nextDoc: CssSubDocument) => {
     setDoc(nextDoc);
@@ -808,6 +1152,26 @@ export default function App() {
       audioBands={audioBands}
       vectorOverlay={vectorOverlay}
       onSvgError={setSvgError}
+      videoState={videoState}
+      videoRef={videoRef}
+      backdropMode={backdropMode}
+      onBackdropModeChange={setBackdropMode}
+      onLoadVideoFile={handleLoadVideoFile}
+      onClearVideo={handleClearVideo}
+      onCancelVideoJob={handleCancelVideoJob}
+      onVideoMetadata={handleVideoMetadata}
+      onVideoDecodeError={handleVideoDecodeError}
+      onVideoEnded={handleVideoEnded}
+      customFonts={customFonts}
+      fontRev={fontRev}
+      fontUploadError={fontUploadError}
+      onLoadFontFiles={(files) => {
+        void handleLoadFontFiles(files);
+      }}
+      onRemoveFont={handleRemoveFont}
+      onClearFonts={handleClearFonts}
+      onCopyFontFamily={handleCopyFontFamily}
+      onDismissFontError={() => setFontUploadError(null)}
     />
   );
 
@@ -862,6 +1226,7 @@ export default function App() {
               [
                 ['studio', 'Studio'],
                 ['shaders', 'Shader Lab'],
+                ['ass-converter', 'ASS Converter'],
                 ['source', 'Desktop Source'],
               ] as [StudioView, string][]
             ).map(([view, label]) => {
@@ -913,6 +1278,7 @@ export default function App() {
             [
               ['studio', 'Studio'],
               ['shaders', 'Shader Lab'],
+              ['ass-converter', 'ASS Converter'],
               ['source', 'Desktop Source'],
             ] as [StudioView, string][]
           ).map(([view, label]) => {
@@ -990,6 +1356,7 @@ export default function App() {
                     audioMonitor={audioMonitor}
                     audioFileName={audioFileName}
                     audioError={audioError}
+                    hasVideo={hasVideoReady}
                     onAudioModeChange={handleAudioModeChange}
                     onAudioFileSelect={handleAudioFileSelect}
                     onAudioGainChange={handleAudioGainChange}
@@ -1020,8 +1387,25 @@ export default function App() {
                 onSeek={handleSeek}
                 audioMode={audioMode}
                 audioBands={audioBands}
+                hasVideo={hasVideoReady}
                 onAudioModeChange={handleAudioModeChange}
                 onAudioFileSelect={handleAudioFileSelect}
+              />
+            )}
+
+            {activeView === 'ass-converter' && (
+              <AssConverterView
+                onApplyCsSubSource={(convertedSource, srcName) => {
+                  handleChangeCsSubSource(convertedSource);
+                  setActiveView('studio');
+                  setCurrentTimeMs(0);
+                  showToast(
+                    srcName
+                      ? `Applied converted .cssub from ${srcName}`
+                      : 'Applied converted .cssub to Studio'
+                  );
+                }}
+                onNotify={showToast}
               />
             )}
 

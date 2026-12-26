@@ -1,12 +1,25 @@
+import {
+  isSafeFontSrcUrl,
+  normalizeFontFamilyKey,
+} from '../engine/dynamicFontLoader';
 import type {
+  AnimationFillMode,
+  AnimationPlayState,
+  AnimationTimingFunction,
+  BundledFontFamily,
   CssSubDocument,
+  CueAnimationRef,
   EffectId,
+  FontFaceRule,
   KaraokeSyllable,
+  KeyframeStop,
   ParseDiagnostic,
   StyleRule,
   SubtitleCue,
   SvgCue,
   SvgShapeType,
+  VerticalAlign,
+  WritingMode,
 } from '../types/subtitle';
 
 export const DEFAULT_BODY_STYLE: StyleRule = {
@@ -552,7 +565,7 @@ export function compileCssRuleToSvgMarkup(style: StyleRule): string | null {
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="${vb}">${inner}</svg>`;
 }
 
-const VALID_FONTS = new Set<StyleRule['fontFamily']>([
+const VALID_FONTS = new Set<BundledFontFamily>([
   'DejaVuSans-Bold',
   'DejaVuSans',
   'DejaVuSerif-Bold',
@@ -673,23 +686,53 @@ function parseTimeValue(
 function resolveStyleSelector(
   rawClassAttr: string | undefined,
   styles: Record<string, StyleRule>
-): { resolved: string; unknownClass: string | null } {
+): { resolved: string; unknownClass: string | null; isVertical: boolean } {
   const raw = (rawClassAttr ?? '').trim();
-  if (!raw) return { resolved: 'body', unknownClass: null };
+  if (!raw) return { resolved: 'body', unknownClass: null, isVertical: false };
 
   const tokens = raw.split(/\s+/).filter(Boolean);
+  const isVertical = tokens.some((t) => {
+    const clean = t.startsWith('.') ? t.slice(1) : t;
+    return clean.toLowerCase() === 'vertical';
+  });
+
+  // First prefer a non-Vertical style class if combined (e.g. class="hero Vertical")
   for (const tok of tokens) {
-    if (tok === 'body') return { resolved: 'body', unknownClass: null };
-    if (styles[tok]) return { resolved: tok, unknownClass: null };
+    const clean = tok.startsWith('.') ? tWithoutDot(tok) : tok;
+    if (clean.toLowerCase() === 'vertical') continue;
+    if (tok === 'body') return { resolved: 'body', unknownClass: null, isVertical };
+    if (styles[tok]) return { resolved: tok, unknownClass: null, isVertical };
     if (!tok.startsWith('.') && styles[`.${tok}`]) {
-      return { resolved: `.${tok}`, unknownClass: null };
+      return { resolved: `.${tok}`, unknownClass: null, isVertical };
     }
     if (tok.startsWith('.') && styles[tok.slice(1)]) {
-      return { resolved: tok.slice(1), unknownClass: null };
+      return { resolved: tok.slice(1), unknownClass: null, isVertical };
     }
   }
 
-  return { resolved: 'body', unknownClass: tokens[0] ?? raw };
+  // Next match an explicit .Vertical / .vertical rule if declared (case-insensitive)
+  for (const tok of tokens) {
+    const clean = tok.startsWith('.') ? tok.slice(1) : tok;
+    if (clean.toLowerCase() !== 'vertical') continue;
+    const matchKey = Object.keys(styles).find((k) => {
+      const kClean = k.startsWith('.') ? k.slice(1) : k;
+      return kClean.toLowerCase() === 'vertical';
+    });
+    if (matchKey) {
+      return { resolved: matchKey, unknownClass: null, isVertical: true };
+    }
+    return { resolved: 'body', unknownClass: null, isVertical: true };
+  }
+
+  return {
+    resolved: 'body',
+    unknownClass: tokens[0] ?? raw,
+    isVertical,
+  };
+}
+
+function tWithoutDot(tok: string): string {
+  return tok.startsWith('.') ? tok.slice(1) : tok;
 }
 
 interface RawCssBlock {
@@ -697,11 +740,366 @@ interface RawCssBlock {
   props: Array<{ key: string; val: string; line: number }>;
 }
 
+const VALID_TIMING_FNS = new Set<AnimationTimingFunction>([
+  'linear',
+  'ease',
+  'ease-in',
+  'ease-out',
+  'ease-in-out',
+]);
+
+const VALID_FILL_MODES = new Set<AnimationFillMode>([
+  'both',
+  'forwards',
+  'backwards',
+  'none',
+]);
+
+const VALID_VERTICAL_ALIGNS = new Set<VerticalAlign>(['top', 'middle', 'bottom']);
+
+const VALID_WRITING_MODES = new Set<WritingMode>(['horizontal-tb', 'vertical-rl']);
+
+function findMatchingCloseBrace(text: string, openIdx: number): number {
+  let depth = 0;
+  for (let i = openIdx; i < text.length; i++) {
+    const ch = text.charCodeAt(i);
+    if (ch === 123 /* '{' */) {
+      depth++;
+    } else if (ch === 125 /* '}' */) {
+      depth--;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+function parseCssDeclarations(
+  declText: string,
+  declBaseOffset: number,
+  fullText: string,
+  diagnostics: ParseDiagnostic[]
+): Array<{ key: string; val: string; line: number }> {
+  const props: Array<{ key: string; val: string; line: number }> = [];
+  const declLines = declText.split('\n');
+  let relOffset = declBaseOffset;
+
+  for (const rawLine of declLines) {
+    const lineNum = lineNumberAt(fullText, relOffset);
+    relOffset += rawLine.length + 1;
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+
+    const statements = trimmed
+      .split(';')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    for (const stmt of statements) {
+      const colonIdx = stmt.indexOf(':');
+      if (colonIdx === -1) {
+        diagnostics.push({
+          line: lineNum,
+          message: `Malformed CSS declaration "${stmt}"`,
+          severity: 'warning',
+        });
+        continue;
+      }
+      const key = stmt.slice(0, colonIdx).trim().toLowerCase();
+      const val = stmt.slice(colonIdx + 1).trim();
+      props.push({ key, val, line: lineNum });
+    }
+  }
+  return props;
+}
+
+function parseCssDurationMs(raw: string): number | null {
+  const m = raw.trim().toLowerCase().match(/^([+-]?(?:\d+(?:\.\d*)?|\.\d+))(ms|s)$/);
+  if (!m) return null;
+  const num = parseFloat(m[1]);
+  if (!Number.isFinite(num) || num < 0) return null;
+  return m[2] === 'ms' ? Math.round(num) : Math.round(num * 1000);
+}
+
+function parseSignedCssDurationMs(raw: string): number | null {
+  const m = raw.trim().toLowerCase().match(/^([+-]?(?:\d+(?:\.\d*)?|\.\d+))(ms|s)$/);
+  if (!m) return null;
+  const num = parseFloat(m[1]);
+  if (!Number.isFinite(num)) return null;
+  return m[2] === 'ms' ? Math.round(num) : Math.round(num * 1000);
+}
+
+function parseCssBlurPx(raw: string): number | null {
+  const m = raw.trim().toLowerCase().match(/blur\(\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+))\s*px\s*\)/);
+  if (!m) return null;
+  const num = parseFloat(m[1]);
+  if (!Number.isFinite(num)) return null;
+  return Math.max(0, Math.min(100, num));
+}
+
+function parseSingleAnimationShorthand(
+  part: string,
+  lineNum: number,
+  diagnostics: ParseDiagnostic[]
+): CueAnimationRef | null {
+  const tokens = part.trim().split(/\s+/).filter(Boolean);
+  if (tokens.length === 0) return null;
+  if (tokens.length === 1 && tokens[0].toLowerCase() === 'none') return null;
+
+  let name: string | undefined;
+  let durationMs: number | undefined;
+  let delayMs: number | undefined;
+  let timingFunction: AnimationTimingFunction | undefined;
+  let fillMode: AnimationFillMode | undefined;
+  let playState: AnimationPlayState | undefined;
+
+  for (const tok of tokens) {
+    const lower = tok.toLowerCase();
+    const signedDur = parseSignedCssDurationMs(lower);
+    if (signedDur !== null) {
+      if (signedDur < 0) {
+        delayMs = Math.max(-MAX_TIMELINE_MS, Math.min(MAX_TIMELINE_MS, signedDur));
+      } else if (durationMs === undefined) {
+        durationMs = Math.max(0, Math.min(MAX_TIMELINE_MS, signedDur));
+      } else if (delayMs === undefined) {
+        delayMs = Math.max(-MAX_TIMELINE_MS, Math.min(MAX_TIMELINE_MS, signedDur));
+      }
+      continue;
+    }
+    if (VALID_TIMING_FNS.has(lower as AnimationTimingFunction)) {
+      timingFunction = lower as AnimationTimingFunction;
+      continue;
+    }
+    if (VALID_FILL_MODES.has(lower as AnimationFillMode)) {
+      fillMode = lower as AnimationFillMode;
+      continue;
+    }
+    if (lower === 'running' || lower === 'paused') {
+      playState = lower;
+      continue;
+    }
+    if (!name && /^[A-Za-z_][\w-]*$/.test(tok)) {
+      name = tok;
+      continue;
+    }
+    if (/^\d+$/.test(tok) || lower === 'infinite' || lower === 'normal' || lower === 'alternate' || lower === 'reverse' || lower === 'alternate-reverse') {
+      continue;
+    }
+    diagnostics.push({
+      line: lineNum,
+      message: `Unrecognized animation token "${tok}" ignored`,
+      severity: 'info',
+    });
+  }
+
+  if (!name) return null;
+  return { name, durationMs, timingFunction, fillMode, delayMs, playState };
+}
+
+function applyAnimationShorthand(
+  rule: StyleRule,
+  val: string,
+  lineNum: number,
+  diagnostics: ParseDiagnostic[]
+): void {
+  const trimmed = val.trim();
+  if (!trimmed) return;
+  if (trimmed.toLowerCase() === 'none') {
+    rule.animations = undefined;
+    rule.animationName = undefined;
+    rule.animationDurationMs = undefined;
+    rule.animationDelayMs = undefined;
+    rule.animationPlayState = undefined;
+    return;
+  }
+
+  const parts = trimmed.split(',').map((p) => p.trim()).filter(Boolean);
+  const parsed: CueAnimationRef[] = [];
+  for (const part of parts) {
+    const entry = parseSingleAnimationShorthand(part, lineNum, diagnostics);
+    if (entry) parsed.push(entry);
+  }
+
+  if (parsed.length === 0) return;
+  rule.animations = parsed;
+  const first = parsed[0];
+  rule.animationName = first.name;
+  if (first.durationMs !== undefined) rule.animationDurationMs = first.durationMs;
+  if (first.timingFunction !== undefined) rule.animationTimingFunction = first.timingFunction;
+  if (first.fillMode !== undefined) rule.animationFillMode = first.fillMode;
+  if (first.delayMs !== undefined) rule.animationDelayMs = first.delayMs;
+  if (first.playState !== undefined) rule.animationPlayState = first.playState;
+}
+
+function parseKeyframeOffsetPct(rawSel: string): number | null {
+  const lower = rawSel.trim().toLowerCase();
+  if (lower === 'from') return 0;
+  if (lower === 'to') return 100;
+  const m = lower.match(/^([+-]?(?:\d+(?:\.\d*)?|\.\d+))%$/);
+  if (!m) return null;
+  const pct = parseFloat(m[1]);
+  if (!Number.isFinite(pct)) return null;
+  return Math.max(0, Math.min(100, pct));
+}
+
+function parseKeyframesBody(
+  kfBody: string,
+  bodyBaseOffset: number,
+  fullText: string,
+  diagnostics: ParseDiagnostic[]
+): KeyframeStop[] {
+  const stopsByOffset = new Map<number, KeyframeStop>();
+  let pos = 0;
+  const len = kfBody.length;
+
+  while (pos < len) {
+    while (pos < len && /\s/.test(kfBody[pos])) pos++;
+    if (pos >= len) break;
+
+    const braceOpen = kfBody.indexOf('{', pos);
+    if (braceOpen === -1) {
+      const leftover = kfBody.slice(pos).trim();
+      if (leftover) {
+        diagnostics.push({
+          line: lineNumberAt(fullText, bodyBaseOffset + pos),
+          message: `Malformed @keyframes stop near "${leftover.slice(0, 32)}" (missing "{")`,
+          severity: 'warning',
+        });
+      }
+      break;
+    }
+
+    const rawSel = kfBody.slice(pos, braceOpen).trim();
+    const braceClose = findMatchingCloseBrace(kfBody, braceOpen);
+    if (braceClose === -1) {
+      diagnostics.push({
+        line: lineNumberAt(fullText, bodyBaseOffset + braceOpen),
+        message: `Unclosed @keyframes stop "${rawSel}" (missing "}")`,
+        severity: 'error',
+      });
+      break;
+    }
+
+    const declText = kfBody.slice(braceOpen + 1, braceClose);
+    const props = parseCssDeclarations(
+      declText,
+      bodyBaseOffset + braceOpen + 1,
+      fullText,
+      diagnostics
+    );
+
+    const stopSelectors = rawSel
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    for (const sel of stopSelectors) {
+      const pct = parseKeyframeOffsetPct(sel);
+      if (pct === null) {
+        diagnostics.push({
+          line: lineNumberAt(fullText, bodyBaseOffset + pos),
+          message: `Invalid @keyframes selector "${sel}". Expected "from", "to", or percentage.`,
+          severity: 'warning',
+        });
+        continue;
+      }
+
+      const stop: KeyframeStop = stopsByOffset.get(pct) ?? { offsetPct: pct };
+      for (const p of props) {
+        if (p.key === 'left' || p.key === 'pos-x') {
+          const xVal = parseNormalizedScreenPos(p.val, 1920, true);
+          if (xVal !== null) stop.x = xVal;
+        } else if (p.key === 'top' || p.key === 'pos-y') {
+          const yVal = parseNormalizedScreenPos(p.val, 1080, true);
+          if (yVal !== null) stop.y = yVal;
+        } else if (p.key === 'opacity') {
+          const op = parseFloat(p.val);
+          if (Number.isFinite(op)) stop.opacity = Math.max(0, Math.min(1, op));
+        } else if (p.key === 'filter') {
+          const blurPx = parseCssBlurPx(p.val);
+          if (blurPx !== null) stop.blurPx = blurPx;
+        }
+      }
+      stopsByOffset.set(pct, stop);
+    }
+
+    pos = braceClose + 1;
+  }
+
+  return Array.from(stopsByOffset.values()).sort((a, b) => a.offsetPct - b.offsetPct);
+}
+
+function parseFontFaceProps(
+  props: Array<{ key: string; val: string; line: number }>,
+  headerLine: number,
+  diagnostics: ParseDiagnostic[]
+): FontFaceRule | null {
+  let family = '';
+  let srcUrl = '';
+  let format: FontFaceRule['format'];
+  let weight: string | undefined;
+  let style: string | undefined;
+
+  for (const p of props) {
+    if (p.key === 'font-family') {
+      family = stripOuterQuotes(p.val);
+    } else if (p.key === 'src') {
+      const urlMatch = p.val.match(/url\(\s*(['"]?)([^'")]+)\1\s*\)/i);
+      if (urlMatch) {
+        srcUrl = urlMatch[2].trim();
+      }
+      const fmtMatch = p.val.match(/format\(\s*(['"]?)([^'")]+)\1\s*\)/i);
+      if (fmtMatch) {
+        const fmtLower = fmtMatch[2].trim().toLowerCase();
+        if (
+          fmtLower === 'truetype' ||
+          fmtLower === 'opentype' ||
+          fmtLower === 'woff' ||
+          fmtLower === 'woff2'
+        ) {
+          format = fmtLower;
+        }
+      }
+    } else if (p.key === 'font-weight') {
+      weight = p.val.trim();
+    } else if (p.key === 'font-style') {
+      style = p.val.trim();
+    }
+  }
+
+  if (!family) {
+    diagnostics.push({
+      line: headerLine,
+      message: '@font-face rule is missing a font-family declaration',
+      severity: 'warning',
+    });
+    return null;
+  }
+  if (!srcUrl) {
+    diagnostics.push({
+      line: headerLine,
+      message: `@font-face "${family}" is missing a valid src: url(...) declaration`,
+      severity: 'warning',
+    });
+    return null;
+  }
+  if (!isSafeFontSrcUrl(srcUrl)) {
+    diagnostics.push({
+      line: headerLine,
+      message: `@font-face "${family}" uses an unsupported or unsafe src URL scheme`,
+      severity: 'warning',
+    });
+    return null;
+  }
+
+  return { family, srcUrl, format, weight, style };
+}
+
 function parseCssBlocks(
   cssBody: string,
   baseOffset: number,
   fullText: string,
-  diagnostics: ParseDiagnostic[]
+  diagnostics: ParseDiagnostic[],
+  keyframesOut?: Record<string, KeyframeStop[]>,
+  fontFacesOut?: FontFaceRule[]
 ): RawCssBlock[] {
   const blocks: RawCssBlock[] = [];
   let pos = 0;
@@ -725,7 +1123,7 @@ function parseCssBlocks(
     }
 
     const rawSelector = cssBody.slice(pos, braceOpen).trim();
-    const braceClose = cssBody.indexOf('}', braceOpen + 1);
+    const braceClose = findMatchingCloseBrace(cssBody, braceOpen);
     if (braceClose === -1) {
       diagnostics.push({
         line: lineNumberAt(fullText, baseOffset + braceOpen),
@@ -736,6 +1134,45 @@ function parseCssBlocks(
     }
 
     const selectorLine = lineNumberAt(fullText, baseOffset + pos);
+    if (/^@font-face$/i.test(rawSelector)) {
+      const declText = cssBody.slice(braceOpen + 1, braceClose);
+      const props = parseCssDeclarations(
+        declText,
+        baseOffset + braceOpen + 1,
+        fullText,
+        diagnostics
+      );
+      const ff = parseFontFaceProps(props, selectorLine, diagnostics);
+      if (ff && fontFacesOut) {
+        fontFacesOut.push(ff);
+      }
+      pos = braceClose + 1;
+      continue;
+    }
+
+    const kfMatch = rawSelector.match(/^@keyframes\s+([A-Za-z_][\w-]*)$/i);
+    if (kfMatch) {
+      const kfName = kfMatch[1];
+      const kfBody = cssBody.slice(braceOpen + 1, braceClose);
+      const stops = parseKeyframesBody(
+        kfBody,
+        baseOffset + braceOpen + 1,
+        fullText,
+        diagnostics
+      );
+      if (keyframesOut && stops.length > 0) {
+        keyframesOut[kfName] = stops;
+      } else if (stops.length === 0) {
+        diagnostics.push({
+          line: selectorLine,
+          message: `@keyframes "${kfName}" has no valid stops`,
+          severity: 'warning',
+        });
+      }
+      pos = braceClose + 1;
+      continue;
+    }
+
     if (!rawSelector || !/^[.#:\w-]+(?:\s*,\s*[.#:\w-]+)*$/.test(rawSelector)) {
       diagnostics.push({
         line: selectorLine,
@@ -745,35 +1182,12 @@ function parseCssBlocks(
     }
 
     const declText = cssBody.slice(braceOpen + 1, braceClose);
-    const props: Array<{ key: string; val: string; line: number }> = [];
-    const declLines = declText.split('\n');
-    let relOffset = braceOpen + 1;
-
-    for (const rawLine of declLines) {
-      const lineNum = lineNumberAt(fullText, baseOffset + relOffset);
-      relOffset += rawLine.length + 1;
-      const trimmed = rawLine.trim();
-      if (!trimmed) continue;
-
-      const statements = trimmed
-        .split(';')
-        .map((s) => s.trim())
-        .filter(Boolean);
-      for (const stmt of statements) {
-        const colonIdx = stmt.indexOf(':');
-        if (colonIdx === -1) {
-          diagnostics.push({
-            line: lineNum,
-            message: `Malformed CSS declaration "${stmt}"`,
-            severity: 'warning',
-          });
-          continue;
-        }
-        const key = stmt.slice(0, colonIdx).trim().toLowerCase();
-        const val = stmt.slice(colonIdx + 1).trim();
-        props.push({ key, val, line: lineNum });
-      }
-    }
+    const props = parseCssDeclarations(
+      declText,
+      baseOffset + braceOpen + 1,
+      fullText,
+      diagnostics
+    );
 
     const selectors = rawSelector
       .split(',')
@@ -852,6 +1266,7 @@ function boundedLevenshtein(a: string, b: string, maxDist: number): number {
 
 export type CuePropertyMatch =
   | { kind: 'time'; exact: true }
+  | { kind: 'ruby'; exact: true }
   | { kind: 'syllable' | 'syllabletime'; exact: boolean };
 
 export function classifyCuePropertyKey(rawKey: string): CuePropertyMatch | null {
@@ -859,6 +1274,7 @@ export function classifyCuePropertyKey(rawKey: string): CuePropertyMatch | null 
   if (!/^[A-Za-z_][A-Za-z0-9_-]*$/.test(trimmed)) return null;
   const norm = trimmed.toLowerCase().replace(/[-_]+/g, '');
   if (norm === 'time') return { kind: 'time', exact: true };
+  if (norm === 'ruby') return { kind: 'ruby', exact: true };
   if (norm === 'layer' || norm === 'zindex') return null;
   if (norm === 'syllable') return { kind: 'syllable', exact: true };
   if (norm === 'syllabletime') return { kind: 'syllabletime', exact: true };
@@ -877,7 +1293,14 @@ export function classifyCuePropertyKey(rawKey: string): CuePropertyMatch | null 
   return null;
 }
 
-export function parseCsSubSource(source: string): CssSubDocument {
+export interface ParseCsSubOptions {
+  knownFonts?: Iterable<string>;
+}
+
+export function parseCsSubSource(
+  source: string,
+  options?: ParseCsSubOptions
+): CssSubDocument {
   const diagnostics: ParseDiagnostic[] = [];
   const styles: Record<string, StyleRule> = {
     body: { ...DEFAULT_BODY_STYLE },
@@ -905,6 +1328,7 @@ export function parseCsSubSource(source: string): CssSubDocument {
     endMs: number;
     sylCounts: number[] | null;
     sylTimesSec: number[] | null;
+    rubyTokens: string[] | null;
     headerLine: number;
   }
 
@@ -920,6 +1344,8 @@ export function parseCsSubSource(source: string): CssSubDocument {
   const rawCues: RawCueRecord[] = [];
   const rawSvgs: RawSvgRecord[] = [];
   const rawCssBlocks: RawCssBlock[] = [];
+  const keyframes: Record<string, KeyframeStop[]> = {};
+  const fontFaces: FontFaceRule[] = [];
   let sawBody = false;
   let sawStyles = false;
 
@@ -984,7 +1410,7 @@ export function parseCsSubSource(source: string): CssSubDocument {
           severity: 'error',
         });
         rawCssBlocks.push(
-          ...parseCssBlocks(rest, topTagRe.lastIndex, cleaned, diagnostics)
+          ...parseCssBlocks(rest, topTagRe.lastIndex, cleaned, diagnostics, keyframes, fontFaces)
         );
         cursor = cleaned.length;
         break;
@@ -992,7 +1418,7 @@ export function parseCsSubSource(source: string): CssSubDocument {
 
       const cssContent = rest.slice(0, closeMatch.index);
       rawCssBlocks.push(
-        ...parseCssBlocks(cssContent, topTagRe.lastIndex, cleaned, diagnostics)
+        ...parseCssBlocks(cssContent, topTagRe.lastIndex, cleaned, diagnostics, keyframes, fontFaces)
       );
       cursor = topTagRe.lastIndex + closeMatch.index + closeMatch[0].length;
       continue;
@@ -1165,6 +1591,7 @@ export function parseCsSubSource(source: string): CssSubDocument {
         let timeLine = elLine;
         let sylCounts: number[] | null = null;
         let sylTimesSec: number[] | null = null;
+        let rubyTokens: string[] | null = null;
 
         for (let lIdx = 0; lIdx < innerLines.length; lIdx++) {
           const lineStr = innerLines[lIdx];
@@ -1180,6 +1607,11 @@ export function parseCsSubSource(source: string): CssSubDocument {
             if (propMatch.kind === 'time') {
               timeStr = pVal;
               timeLine = elLine + lIdx;
+            } else if (propMatch.kind === 'ruby') {
+              const tokens = pVal ? pVal.split(/\s+/).filter(Boolean) : [];
+              if (tokens.length > 0) {
+                rubyTokens = tokens;
+              }
             } else if (propMatch.kind === 'syllable') {
               if (!propMatch.exact) {
                 diagnostics.push({
@@ -1282,6 +1714,7 @@ export function parseCsSubSource(source: string): CssSubDocument {
           endMs,
           sylCounts,
           sylTimesSec,
+          rubyTokens,
           headerLine: elLine,
         });
       }
@@ -1300,11 +1733,27 @@ export function parseCsSubSource(source: string): CssSubDocument {
     cursor = topTagRe.lastIndex;
   }
 
+  const knownFontMap = new Map<string, string>();
+  for (const bf of VALID_FONTS) {
+    knownFontMap.set(normalizeFontFamilyKey(bf), bf);
+  }
+  for (const ff of fontFaces) {
+    knownFontMap.set(normalizeFontFamilyKey(ff.family), ff.family);
+  }
+  if (options?.knownFonts) {
+    for (const kf of options.knownFonts) {
+      const cleanedName = kf.trim();
+      if (cleanedName) {
+        knownFontMap.set(normalizeFontFamilyKey(cleanedName), cleanedName);
+      }
+    }
+  }
+
   for (const blk of rawCssBlocks) {
     if (blk.selector === 'body') {
       const bodyRule: StyleRule = { ...DEFAULT_BODY_STYLE };
       for (const p of blk.props) {
-        applyStyleProp(bodyRule, p.key, p.val, p.line, diagnostics);
+        applyStyleProp(bodyRule, p.key, p.val, p.line, diagnostics, knownFontMap);
       }
       styles.body = bodyRule;
     }
@@ -1317,13 +1766,13 @@ export function parseCsSubSource(source: string): CssSubDocument {
       ? { ...existing }
       : { ...styles.body, selector: blk.selector };
     for (const p of blk.props) {
-      applyStyleProp(rule, p.key, p.val, p.line, diagnostics);
+      applyStyleProp(rule, p.key, p.val, p.line, diagnostics, knownFontMap);
     }
     styles[blk.selector] = rule;
   }
 
   for (const rc of rawCues) {
-    const { resolved, unknownClass } = resolveStyleSelector(rc.classAttr, styles);
+    const { resolved, unknownClass, isVertical } = resolveStyleSelector(rc.classAttr, styles);
     if (unknownClass) {
       diagnostics.push({
         line: rc.headerLine,
@@ -1339,6 +1788,19 @@ export function parseCsSubSource(source: string): CssSubDocument {
       rc.endMs - rc.startMs
     );
 
+    if (rc.rubyTokens && rc.rubyTokens.length > 0) {
+      for (let rIdx = 0; rIdx < syllables.length && rIdx < rc.rubyTokens.length; rIdx++) {
+        const tok = rc.rubyTokens[rIdx];
+        if (tok && tok !== '_') {
+          syllables[rIdx].ruby = tok;
+        }
+      }
+    }
+
+    const styleWritingMode = styles[resolved]?.writingMode;
+    const writingMode: WritingMode | undefined =
+      isVertical ? 'vertical-rl' : styleWritingMode;
+
     cues.push({
       id: rc.id,
       startMs: rc.startMs,
@@ -1346,6 +1808,7 @@ export function parseCsSubSource(source: string): CssSubDocument {
       selector: resolved,
       rawText: rc.rawText,
       syllables,
+      writingMode,
     });
   }
 
@@ -1383,20 +1846,180 @@ export function parseCsSubSource(source: string): CssSubDocument {
     });
   }
 
-  return { styles, cues, svgCues, diagnostics };
+  return {
+    styles,
+    cues,
+    svgCues,
+    keyframes,
+    fontFaces: fontFaces.length > 0 ? fontFaces : undefined,
+    diagnostics,
+  };
 }
 
-function parseNormalizedScreenPos(val: string, axisSize: number): number | null {
+function applyTimingEasing(t: number, fn: AnimationTimingFunction): number {
+  const x = Math.max(0, Math.min(1, t));
+  if (fn === 'ease-in') return x * x;
+  if (fn === 'ease-out') return 1 - (1 - x) * (1 - x);
+  if (fn === 'ease-in-out') return x < 0.5 ? 2 * x * x : 1 - Math.pow(-2 * x + 2, 2) / 2;
+  if (fn === 'ease') return x * x * (3 - 2 * x);
+  return x;
+}
+
+/**
+ * Evaluates a cue's composited animated state (normalized x/y, opacity, blurPx)
+ * from all assigned CSS @keyframes tracks at `timeMs`, falling back to static
+ * style.opacity and style.filterBlurPx when a property is not animated.
+ */
+export function evaluateKeyframePosition(
+  timeMs: number,
+  startMs: number,
+  endMs: number,
+  style: StyleRule | undefined,
+  keyframes: Record<string, KeyframeStop[]> | undefined
+): { x?: number; y?: number; opacity?: number; blurPx?: number } | null {
+  if (!style) return null;
+
+  const animList: CueAnimationRef[] =
+    style.animations && style.animations.length > 0
+      ? style.animations
+      : style.animationName
+        ? [
+            {
+              name: style.animationName,
+              durationMs: style.animationDurationMs,
+              timingFunction: style.animationTimingFunction,
+              fillMode: style.animationFillMode,
+              delayMs: style.animationDelayMs,
+              playState: style.animationPlayState,
+            },
+          ]
+        : [];
+
+  let outX: number | undefined;
+  let outY: number | undefined;
+  let outOpacity: number | undefined = style.opacity;
+  let outBlurPx: number | undefined = style.filterBlurPx;
+  let evaluatedAny = false;
+
+  if (keyframes && animList.length > 0) {
+    const cueDurFallback = Math.max(1, endMs - startMs);
+
+    for (const anim of animList) {
+      const stops = keyframes[anim.name];
+      if (!stops || stops.length === 0) continue;
+
+      const fillMode = anim.fillMode ?? style.animationFillMode ?? 'both';
+      const timingFn = anim.timingFunction ?? style.animationTimingFunction ?? 'linear';
+      const durMs =
+        anim.durationMs !== undefined && anim.durationMs > 0
+          ? anim.durationMs
+          : style.animationDurationMs !== undefined && style.animationDurationMs > 0
+            ? style.animationDurationMs
+            : cueDurFallback;
+      const rawPct = ((timeMs - startMs) / durMs) * 100;
+
+      const hasXTrack = stops.some((s) => s.x !== undefined);
+      const hasYTrack = stops.some((s) => s.y !== undefined);
+      const hasOpacityTrack = stops.some((s) => s.opacity !== undefined);
+      const hasBlurTrack = stops.some((s) => s.blurPx !== undefined);
+
+      const first = stops[0];
+      const last = stops[stops.length - 1];
+
+      let stopX: number | undefined;
+      let stopY: number | undefined;
+      let stopOp: number | undefined;
+      let stopBlur: number | undefined;
+
+      if (rawPct <= first.offsetPct) {
+        if (fillMode !== 'both' && fillMode !== 'backwards') continue;
+        if (hasXTrack) stopX = first.x ?? style.x;
+        if (hasYTrack) stopY = first.y ?? style.y;
+        if (hasOpacityTrack) stopOp = first.opacity ?? 1;
+        if (hasBlurTrack) stopBlur = first.blurPx ?? style.filterBlurPx ?? 0;
+      } else if (rawPct >= last.offsetPct) {
+        if (fillMode !== 'both' && fillMode !== 'forwards') continue;
+        if (hasXTrack) stopX = last.x ?? style.x;
+        if (hasYTrack) stopY = last.y ?? style.y;
+        if (hasOpacityTrack) stopOp = last.opacity ?? 1;
+        if (hasBlurTrack) stopBlur = last.blurPx ?? style.filterBlurPx ?? 0;
+      } else {
+        let s0 = first;
+        let s1 = last;
+        for (let i = 0; i < stops.length - 1; i++) {
+          if (rawPct >= stops[i].offsetPct && rawPct <= stops[i + 1].offsetPct) {
+            s0 = stops[i];
+            s1 = stops[i + 1];
+            break;
+          }
+        }
+        const span = s1.offsetPct - s0.offsetPct;
+        const linearT = span > 1e-6 ? (rawPct - s0.offsetPct) / span : 1;
+        const easedT = applyTimingEasing(linearT, timingFn);
+
+        if (hasXTrack) {
+          const x0 = s0.x ?? style.x ?? 0.5;
+          const x1 = s1.x ?? x0;
+          stopX = x0 + (x1 - x0) * easedT;
+        }
+        if (hasYTrack) {
+          const y0 = s0.y ?? style.y ?? 0.5;
+          const y1 = s1.y ?? y0;
+          stopY = y0 + (y1 - y0) * easedT;
+        }
+        if (hasOpacityTrack) {
+          const o0 = s0.opacity ?? 1;
+          const o1 = s1.opacity ?? o0;
+          stopOp = Math.max(0, Math.min(1, o0 + (o1 - o0) * easedT));
+        }
+        if (hasBlurTrack) {
+          const b0 = s0.blurPx ?? style.filterBlurPx ?? 0;
+          const b1 = s1.blurPx ?? b0;
+          stopBlur = Math.max(0, b0 + (b1 - b0) * easedT);
+        }
+      }
+
+      evaluatedAny = true;
+      if (stopX !== undefined) outX = stopX;
+      if (stopY !== undefined) outY = stopY;
+      if (stopOp !== undefined) {
+        outOpacity = outOpacity !== undefined ? outOpacity * stopOp : stopOp;
+      }
+      if (stopBlur !== undefined) outBlurPx = stopBlur;
+    }
+  }
+
+  if (!evaluatedAny && outOpacity === undefined && outBlurPx === undefined) {
+    return null;
+  }
+
+  return {
+    x: outX,
+    y: outY,
+    opacity: outOpacity,
+    blurPx: outBlurPx,
+  };
+}
+
+export const evaluateKeyframeState = evaluateKeyframePosition;
+
+function parseNormalizedScreenPos(
+  val: string,
+  axisSize: number,
+  allowOffscreen = false
+): number | null {
   const clean = val.trim();
   const n = parseFloat(clean);
   if (!Number.isFinite(n)) return null;
+  const minBound = allowOffscreen ? -1.0 : 0.02;
+  const maxBound = allowOffscreen ? 2.0 : 0.98;
   if (clean.endsWith('%')) {
-    return Math.max(0.02, Math.min(0.98, n / 100));
+    return Math.max(minBound, Math.min(maxBound, n / 100));
   }
-  if (n > 1.5) {
-    return Math.max(0.02, Math.min(0.98, n / axisSize));
+  if (Math.abs(n) > 1.5) {
+    return Math.max(minBound, Math.min(maxBound, n / axisSize));
   }
-  return Math.max(0.02, Math.min(0.98, n));
+  return Math.max(minBound, Math.min(maxBound, n));
 }
 
 function stripOuterQuotes(val: string): string {
@@ -1415,13 +2038,19 @@ function applyStyleProp(
   key: string,
   val: string,
   lineNum: number,
-  diagnostics: ParseDiagnostic[]
+  diagnostics: ParseDiagnostic[],
+  knownFontMap?: Map<string, string>
 ): void {
   switch (key) {
     case 'font-family': {
-      const clean = val.replace(/['"]/g, '').trim() as StyleRule['fontFamily'];
-      if (VALID_FONTS.has(clean)) rule.fontFamily = clean;
-      else {
+      const clean = val.replace(/['"]/g, '').trim();
+      const normalized = normalizeFontFamilyKey(clean);
+      const matched = knownFontMap?.get(normalized);
+      if (matched) {
+        rule.fontFamily = matched;
+      } else if (VALID_FONTS.has(clean as BundledFontFamily)) {
+        rule.fontFamily = clean;
+      } else {
         diagnostics.push({
           line: lineNum,
           message: `Unknown font-family "${clean}". Falling back to ${rule.fontFamily}`,
@@ -1528,6 +2157,77 @@ function applyStyleProp(
     case 'align':
       if (val === 'left' || val === 'center' || val === 'right') rule.align = val;
       break;
+    case 'vertical-align': {
+      const lower = val.trim().toLowerCase() as VerticalAlign;
+      if (VALID_VERTICAL_ALIGNS.has(lower)) rule.verticalAlign = lower;
+      break;
+    }
+    case 'writing-mode': {
+      const lower = stripOuterQuotes(val).trim().toLowerCase() as WritingMode;
+      if (VALID_WRITING_MODES.has(lower)) {
+        rule.writingMode = lower;
+      } else {
+        rule.writingMode = 'horizontal-tb';
+        diagnostics.push({
+          line: lineNum,
+          message: `Unsupported writing-mode "${val}", falling back to "horizontal-tb"`,
+          severity: 'warning',
+        });
+      }
+      break;
+    }
+    case 'animation':
+      applyAnimationShorthand(rule, val, lineNum, diagnostics);
+      break;
+    case 'animation-name': {
+      const clean = stripOuterQuotes(val).trim();
+      if (clean && clean.toLowerCase() !== 'none') rule.animationName = clean;
+      else rule.animationName = undefined;
+      break;
+    }
+    case 'animation-duration': {
+      const dur = parseCssDurationMs(val);
+      if (dur !== null) rule.animationDurationMs = Math.max(0, Math.min(MAX_TIMELINE_MS, dur));
+      break;
+    }
+    case 'animation-timing-function': {
+      const lower = val.trim().toLowerCase() as AnimationTimingFunction;
+      if (VALID_TIMING_FNS.has(lower)) rule.animationTimingFunction = lower;
+      break;
+    }
+    case 'animation-fill-mode': {
+      const lower = val.trim().toLowerCase() as AnimationFillMode;
+      if (VALID_FILL_MODES.has(lower)) rule.animationFillMode = lower;
+      break;
+    }
+    case 'animation-delay': {
+      const delay = parseSignedCssDurationMs(val);
+      if (delay !== null) {
+        const clamped = Math.max(-MAX_TIMELINE_MS, Math.min(MAX_TIMELINE_MS, delay));
+        rule.animationDelayMs = clamped;
+        if (rule.animations) {
+          rule.animations = rule.animations.map((a) => ({ ...a, delayMs: clamped }));
+        }
+      }
+      break;
+    }
+    case 'animation-play-state': {
+      const lower = val.trim().toLowerCase();
+      if (lower === 'running' || lower === 'paused') {
+        rule.animationPlayState = lower;
+        if (rule.animations) {
+          rule.animations = rule.animations.map((a) => ({ ...a, playState: lower }));
+        }
+      }
+      break;
+    }
+    case 'filter': {
+      const blurPx = parseCssBlurPx(val);
+      if (blurPx !== null) {
+        rule.filterBlurPx = blurPx;
+      }
+      break;
+    }
     case 'bottom-margin': {
       const n = parseFloat(val);
       if (Number.isFinite(n)) rule.bottomMargin = Math.max(20, Math.min(800, n));
@@ -1541,13 +2241,13 @@ function applyStyleProp(
     }
     case 'left':
     case 'pos-x': {
-      const pos = parseNormalizedScreenPos(val, 1920);
+      const pos = parseNormalizedScreenPos(val, 1920, true);
       if (pos !== null) rule.x = pos;
       break;
     }
     case 'top':
     case 'pos-y': {
-      const pos = parseNormalizedScreenPos(val, 1080);
+      const pos = parseNormalizedScreenPos(val, 1080, true);
       if (pos !== null) rule.y = pos;
       break;
     }
@@ -1713,7 +2413,11 @@ function applyStyleProp(
     }
     case 'opacity': {
       const n = parseFloat(val);
-      if (Number.isFinite(n)) rule.svgOpacity = Math.max(0, Math.min(1, n));
+      if (Number.isFinite(n)) {
+        const clamped = Math.max(0, Math.min(1, n));
+        rule.svgOpacity = clamped;
+        rule.opacity = clamped;
+      }
       break;
     }
     case 'scale': {
@@ -1755,9 +2459,19 @@ export function serializeCsSubDocument(doc: CssSubDocument): string {
   for (const item of items) {
     if (item.kind === 'span') {
       const cue = item.cue;
-      const className = cue.selector.startsWith('.')
+      const baseClassName = cue.selector.startsWith('.')
         ? cue.selector.slice(1)
         : cue.selector || 'body';
+      const hasVerticalToken = baseClassName
+        .split(/\s+/)
+        .some((tok) => tok.toLowerCase() === 'vertical');
+      const styleIsVertical = doc.styles[cue.selector]?.writingMode === 'vertical-rl';
+      const className =
+        cue.writingMode === 'vertical-rl' && !hasVerticalToken && !styleIsVertical
+          ? baseClassName === 'body'
+            ? 'Vertical'
+            : `${baseClassName} Vertical`
+          : baseClassName;
       const durSec = Math.max(0.1, (cue.endMs - cue.startMs) / 1000).toFixed(3);
       const textBody =
         cue.syllables.length > 0
@@ -1774,6 +2488,12 @@ export function serializeCsSubDocument(doc: CssSubDocument): string {
       ) {
         lines.push(`    syllable = ${formatSyllableCounts(cue.syllables)}`);
         lines.push(`    syllabletime = ${formatSyllableTimes(cue.syllables)}`);
+      }
+      if (cue.syllables.some((s) => s.ruby && s.ruby.trim().length > 0)) {
+        const rubyList = cue.syllables
+          .map((s) => (s.ruby && s.ruby.trim().length > 0 ? s.ruby.trim() : '_'))
+          .join(' ');
+        lines.push(`    ruby = ${rubyList}`);
       }
       lines.push('  </span>', '');
     } else {
@@ -1849,9 +2569,48 @@ export function serializeCsSubDocument(doc: CssSubDocument): string {
       if (r.svgStrokeOpacity !== undefined)
         lines.push(`  stroke-opacity: ${r.svgStrokeOpacity};`);
       if (r.svgOpacity !== undefined) lines.push(`  opacity: ${r.svgOpacity};`);
+      else if (r.opacity !== undefined) lines.push(`  opacity: ${r.opacity};`);
       if (r.svgScale !== undefined) lines.push(`  scale: ${r.svgScale};`);
-      if (r.x !== undefined) lines.push(`  left: ${Math.round(r.x * 100)}%;`);
-      if (r.y !== undefined) lines.push(`  top: ${Math.round(r.y * 100)}%;`);
+      if (r.x !== undefined) lines.push(`  left: ${Number((r.x * 100).toFixed(2))}%;`);
+      if (r.y !== undefined) lines.push(`  top: ${Number((r.y * 100).toFixed(2))}%;`);
+    } else {
+      if (r.x !== undefined) lines.push(`  left: ${Number((r.x * 100).toFixed(2))}%;`);
+      if (r.y !== undefined) lines.push(`  top: ${Number((r.y * 100).toFixed(2))}%;`);
+      if (r.verticalAlign) lines.push(`  vertical-align: ${r.verticalAlign};`);
+      if (r.writingMode === 'vertical-rl') lines.push(`  writing-mode: vertical-rl;`);
+      if (r.opacity !== undefined) lines.push(`  opacity: ${r.opacity};`);
+    }
+
+    if (r.filterBlurPx !== undefined && r.filterBlurPx > 0) {
+      lines.push(`  filter: blur(${Number(r.filterBlurPx.toFixed(3))}px);`);
+    }
+
+    if (r.animations && r.animations.length > 0) {
+      const animListStr = r.animations
+        .map((a) => {
+          const durMs = a.durationMs ?? r.animationDurationMs;
+          const durPart =
+            durMs !== undefined ? ` ${Number((durMs / 1000).toFixed(3))}s` : '';
+          const fnPart = ` ${a.timingFunction ?? r.animationTimingFunction ?? 'linear'}`;
+          const fillPart = ` ${a.fillMode ?? r.animationFillMode ?? 'both'}`;
+          return `${a.name}${durPart}${fnPart}${fillPart}`;
+        })
+        .join(', ');
+      lines.push(`  animation: ${animListStr};`);
+    } else if (r.animationName) {
+      const durPart =
+        r.animationDurationMs !== undefined
+          ? ` ${Number((r.animationDurationMs / 1000).toFixed(3))}s`
+          : '';
+      const fnPart = ` ${r.animationTimingFunction ?? 'linear'}`;
+      const fillPart = ` ${r.animationFillMode ?? 'both'}`;
+      lines.push(`  animation: ${r.animationName}${durPart}${fnPart}${fillPart};`);
+    }
+    if (r.animationDelayMs !== undefined) {
+      lines.push(`  animation-delay: ${r.animationDelayMs}ms;`);
+    }
+    if (r.animationPlayState !== undefined) {
+      lines.push(`  animation-play-state: ${r.animationPlayState};`);
     }
 
     if (r.layer !== undefined) lines.push(`  layer: ${r.layer};`);
@@ -1867,6 +2626,35 @@ export function serializeCsSubDocument(doc: CssSubDocument): string {
     if (sel === 'body' || (!isSvgStyle && r.bottomMargin !== body.bottomMargin))
       lines.push(`  bottom-margin: ${r.bottomMargin}px;`);
     lines.push('}', '');
+  }
+
+  if (doc.keyframes) {
+    for (const [kfName, stops] of Object.entries(doc.keyframes)) {
+      if (!stops || stops.length === 0) continue;
+      lines.push(`@keyframes ${kfName} {`);
+      for (const stop of stops) {
+        const pctLabel = `${Number(stop.offsetPct.toFixed(2))}%`;
+        const decls: string[] = [];
+        if (stop.x !== undefined) decls.push(`left: ${Number((stop.x * 100).toFixed(2))}%;`);
+        if (stop.y !== undefined) decls.push(`top: ${Number((stop.y * 100).toFixed(2))}%;`);
+        if (stop.opacity !== undefined) decls.push(`opacity: ${Number(stop.opacity.toFixed(2))};`);
+        if (stop.blurPx !== undefined) decls.push(`filter: blur(${Number(stop.blurPx.toFixed(3))}px);`);
+        lines.push(`  ${pctLabel} { ${decls.join(' ')} }`);
+      }
+      lines.push('}', '');
+    }
+  }
+
+  if (doc.fontFaces && doc.fontFaces.length > 0) {
+    for (const ff of doc.fontFaces) {
+      lines.push('@font-face {');
+      lines.push(`  font-family: "${ff.family}";`);
+      const fmtPart = ff.format ? ` format("${ff.format}")` : '';
+      lines.push(`  src: url("${ff.srcUrl}")${fmtPart};`);
+      if (ff.weight) lines.push(`  font-weight: ${ff.weight};`);
+      if (ff.style) lines.push(`  font-style: ${ff.style};`);
+      lines.push('}', '');
+    }
   }
 
   lines.push('</styles>', '');

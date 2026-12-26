@@ -1,23 +1,41 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { AlertTriangle, Monitor, Pause, Play, RefreshCw } from 'lucide-react';
+import {
+  AlertTriangle,
+  Film,
+  Monitor,
+  Pause,
+  Play,
+  RefreshCw,
+  Upload,
+  X,
+} from 'lucide-react';
 import { Canvas2DFallbackRenderer } from '../engine/canvas2dFallbackRenderer';
 import {
   createFallbackRectBitmap,
   rasterizeSvgToRgba,
 } from '../engine/vectorOverlayRasterizer';
+import {
+  isLikelyVideoFile,
+  shouldRenderTestBackdrop,
+} from '../engine/videoPreviewController';
 import { WebGLSubtitleRenderer } from '../engine/webglSubtitleRenderer';
 import type { WasmTextPipeline } from '../engine/wasmTextPipeline';
+import { computeAnimationSyncState } from '../converter/assCueCssCompiler';
 import {
   compileCssRuleToSvgMarkup,
   formatTimestampMs,
 } from '../parser/csSubParser';
+import { FontManagerPopover } from './FontManagerPopover';
 import type {
   AudioBandLevels,
+  BackdropMode,
   BackdropPattern,
   CssSubDocument,
+  LoadedCustomFont,
   ResolutionPreset,
   ShaderUniformParams,
   VectorOverlayConfig,
+  VideoPreviewState,
 } from '../types/subtitle';
 
 interface WebGLViewportProps {
@@ -43,6 +61,24 @@ interface WebGLViewportProps {
   audioBands: AudioBandLevels;
   vectorOverlay: VectorOverlayConfig;
   onSvgError?: (err: string | null) => void;
+  videoState: VideoPreviewState;
+  videoRef: React.RefObject<HTMLVideoElement | null>;
+  backdropMode: BackdropMode;
+  onBackdropModeChange: (mode: BackdropMode) => void;
+  onLoadVideoFile: (file: File) => void;
+  onClearVideo: () => void;
+  onCancelVideoJob: () => void;
+  onVideoMetadata: (meta: { width: number; height: number; durationMs: number }) => void;
+  onVideoDecodeError: () => void;
+  onVideoEnded: () => void;
+  customFonts: LoadedCustomFont[];
+  fontRev: number;
+  fontUploadError: string | null;
+  onLoadFontFiles: (files: File[]) => void;
+  onRemoveFont: (normalizedKey: string) => void;
+  onClearFonts: () => void;
+  onCopyFontFamily: (family: string) => void;
+  onDismissFontError: () => void;
 }
 
 const PATTERNS: { id: BackdropPattern; label: string }[] = [
@@ -75,9 +111,28 @@ export const WebGLViewport: React.FC<WebGLViewportProps> = ({
   audioBands,
   vectorOverlay,
   onSvgError,
+  videoState,
+  videoRef,
+  backdropMode,
+  onBackdropModeChange,
+  onLoadVideoFile,
+  onClearVideo,
+  onCancelVideoJob,
+  onVideoMetadata,
+  onVideoDecodeError,
+  onVideoEnded,
+  customFonts,
+  fontRev,
+  fontUploadError,
+  onLoadFontFiles,
+  onRemoveFont,
+  onClearFonts,
+  onCopyFontFamily,
+  onDismissFontError,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const fallbackCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const videoFileInputRef = useRef<HTMLInputElement | null>(null);
   const rendererRef = useRef<WebGLSubtitleRenderer | null>(null);
   const canvas2dRef = useRef<Canvas2DFallbackRenderer>(new Canvas2DFallbackRenderer());
   const hudTrackRef = useRef<HTMLDivElement | null>(null);
@@ -90,6 +145,19 @@ export const WebGLViewport: React.FC<WebGLViewportProps> = ({
   const [debugBackdrop, setDebugBackdrop] = useState(true);
   const [stageHovered, setStageHovered] = useState(false);
   const [hudScrubbing, setHudScrubbing] = useState(false);
+  const [isDragOver, setIsDragOver] = useState(false);
+
+  const hasVideo = videoState.status === 'ready' && Boolean(videoState.sourceUrl);
+  const isVideoBusy =
+    videoState.status === 'loading-ffmpeg' ||
+    videoState.status === 'remuxing' ||
+    videoState.status === 'transcoding';
+  const showVideoLayer = hasVideo && backdropMode === 'video';
+  const effectiveDebugBackdrop = shouldRenderTestBackdrop(
+    debugBackdrop,
+    backdropMode,
+    hasVideo
+  );
 
   const usingCanvas2d =
     glContextLost ||
@@ -282,10 +350,11 @@ export const WebGLViewport: React.FC<WebGLViewportProps> = ({
         doc.styles,
         pipeline,
         shaderParams,
-        debugBackdrop,
+        effectiveDebugBackdrop,
         audioBands,
         vectorOverlay,
-        activeSvgCues
+        activeSvgCues,
+        doc.keyframes
       );
       setGlyphCount(stats.renderedGlyphs);
       return;
@@ -308,10 +377,11 @@ export const WebGLViewport: React.FC<WebGLViewportProps> = ({
       activeCues,
       doc.styles,
       pipeline,
-      debugBackdrop,
+      effectiveDebugBackdrop,
       audioBands,
       vectorOverlay,
-      activeSvgCues
+      activeSvgCues,
+      doc.keyframes
     );
     setGlyphCount(fbStats.renderedGlyphs);
   }, [
@@ -324,10 +394,11 @@ export const WebGLViewport: React.FC<WebGLViewportProps> = ({
     pipeline,
     shaderParams,
     glyphFragSrc,
-    debugBackdrop,
+    effectiveDebugBackdrop,
     audioBands,
     vectorOverlay,
     svgUploadRev,
+    fontRev,
   ]);
 
   const recoveryBannerText = glContextLost
@@ -337,6 +408,28 @@ export const WebGLViewport: React.FC<WebGLViewportProps> = ({
       : wasmError
         ? wasmError
         : null;
+
+  const activeAnimatedText = doc.cues.find((c) => {
+    if (currentTimeMs < c.startMs || currentTimeMs > c.endMs) return false;
+    const st = doc.styles[c.selector];
+    return Boolean(st && ((st.animations && st.animations.length > 0) || st.animationName));
+  });
+  const activeAnimatedSvg = !activeAnimatedText
+    ? doc.svgCues.find((s) => {
+        if (currentTimeMs < s.startMs || currentTimeMs > s.endMs) return false;
+        const st = doc.styles[s.selector];
+        return Boolean(st && ((st.animations && st.animations.length > 0) || st.animationName));
+      })
+    : undefined;
+  const syncTarget = activeAnimatedText ?? activeAnimatedSvg;
+  const animSync = syncTarget
+    ? computeAnimationSyncState(
+        syncTarget.startMs,
+        Math.max(1, syncTarget.endMs - syncTarget.startMs),
+        currentTimeMs,
+        isPlaying
+      )
+    : null;
 
   return (
     <section className="flex flex-col border border-[#18181B] bg-[#FFFFFF]">
@@ -358,23 +451,110 @@ export const WebGLViewport: React.FC<WebGLViewportProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <input
+            ref={videoFileInputRef}
+            type="file"
+            accept="video/*,.mkv,.avi,.mov,.flv,.wmv,.ts,.m2ts,.m4v"
+            className="hidden"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              if (file) onLoadVideoFile(file);
+              e.target.value = '';
+            }}
+          />
+
           <button
             type="button"
-            onClick={() => setDebugBackdrop((b) => !b)}
-            title="Toggle Pass 1 RenderTestBackdrop() debug scene (off = transparent subtitle-only pass)"
-            className={`border px-2.5 py-1 text-xs font-medium whitespace-nowrap shrink-0 transition-colors duration-150 ${
-              debugBackdrop
-                ? 'border-[#141413] bg-[#141413] text-[#F4F2ED]'
-                : 'border-[#D1CBC0] bg-[#F4F2ED] text-[#57534E] hover:text-[#141413]'
-            }`}
+            disabled={isVideoBusy}
+            onClick={() => videoFileInputRef.current?.click()}
+            title="Load a local video file (MP4, WebM, MOV, or MKV/AVI via FFmpeg WASM remux)"
+            className="flex items-center gap-1.5 border border-[#141413] bg-[#F4F2ED] px-2.5 py-1 text-xs font-medium text-[#141413] hover:bg-[#141413] hover:text-[#F4F2ED] disabled:opacity-50 whitespace-nowrap shrink-0 transition-colors duration-150"
           >
-            Test Scene
+            <Film className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{hasVideo ? 'Replace Video' : 'Load Video'}</span>
           </button>
+
+          <FontManagerPopover
+            fonts={customFonts}
+            error={fontUploadError}
+            onLoadFontFiles={onLoadFontFiles}
+            onRemoveFont={onRemoveFont}
+            onClearFonts={onClearFonts}
+            onCopyFontFamily={onCopyFontFamily}
+            onDismissError={onDismissFontError}
+          />
+
+          {hasVideo && (
+            <div className="flex items-center border border-[#D1CBC0] bg-[#F4F2ED] p-0.5">
+              <button
+                type="button"
+                onClick={() => onBackdropModeChange('video')}
+                className={`px-2 py-1 text-xs font-medium whitespace-nowrap shrink-0 transition-colors duration-150 ${
+                  backdropMode === 'video'
+                    ? 'bg-[#141413] text-[#F4F2ED]'
+                    : 'text-[#57534E] hover:text-[#141413]'
+                }`}
+              >
+                Video
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onBackdropModeChange('pattern');
+                  setDebugBackdrop(true);
+                }}
+                className={`px-2 py-1 text-xs font-medium whitespace-nowrap shrink-0 transition-colors duration-150 ${
+                  backdropMode === 'pattern'
+                    ? 'bg-[#141413] text-[#F4F2ED]'
+                    : 'text-[#57534E] hover:text-[#141413]'
+                }`}
+              >
+                Pattern
+              </button>
+            </div>
+          )}
+
+          {hasVideo && videoState.fileName && (
+            <div className="flex items-center gap-1.5 border border-[#D1CBC0] bg-[#FFFFFF] px-2 py-1 text-[11px] font-mono text-[#141413] max-w-[200px]">
+              <span className="truncate" title={videoState.fileName}>
+                {videoState.fileName}
+              </span>
+              {videoState.width > 0 && videoState.height > 0 && (
+                <span className="shrink-0 text-[#57534E] tabular-nums">
+                  {videoState.width}×{videoState.height}
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={onClearVideo}
+                title="Unload video and revert to cue timeline"
+                aria-label="Unload video"
+                className="shrink-0 text-[#57534E] hover:text-[#D9381E]"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
+
+          {!hasVideo && (
+            <button
+              type="button"
+              onClick={() => setDebugBackdrop((b) => !b)}
+              title="Toggle Pass 1 RenderTestBackdrop() debug scene (off = transparent subtitle-only pass)"
+              className={`border px-2.5 py-1 text-xs font-medium whitespace-nowrap shrink-0 transition-colors duration-150 ${
+                debugBackdrop
+                  ? 'border-[#141413] bg-[#141413] text-[#F4F2ED]'
+                  : 'border-[#D1CBC0] bg-[#F4F2ED] text-[#57534E] hover:text-[#141413]'
+              }`}
+            >
+              Test Scene
+            </button>
+          )}
 
           {/* Backdrop pattern segmented control */}
           <div
             className={`flex items-center border border-[#D1CBC0] bg-[#F4F2ED] p-0.5 transition-opacity ${
-              debugBackdrop ? 'opacity-100' : 'opacity-45 pointer-events-none'
+              effectiveDebugBackdrop ? 'opacity-100' : 'opacity-45 pointer-events-none'
             }`}
             role="group"
             aria-label="Backdrop test pattern"
@@ -421,17 +601,63 @@ export const WebGLViewport: React.FC<WebGLViewportProps> = ({
 
       {/* Cinema 16:9 Canvas Stage */}
       <div
-        className="relative aspect-video w-full overflow-hidden bg-[#111110]"
+        data-animation-delay={animSync?.animationDelayCss}
+        data-animation-play-state={animSync?.animationPlayState ?? (isPlaying ? 'running' : 'paused')}
+        className={`relative aspect-video w-full overflow-hidden bg-[#111110] ${
+          isDragOver ? 'ring-2 ring-inset ring-[#1D4ED8]' : ''
+        }`}
         onMouseEnter={() => setStageHovered(true)}
         onMouseLeave={() => setStageHovered(false)}
+        onDragOver={(e) => {
+          e.preventDefault();
+          setIsDragOver(true);
+        }}
+        onDragLeave={(e) => {
+          if (e.currentTarget === e.target) setIsDragOver(false);
+        }}
+        onDrop={(e) => {
+          e.preventDefault();
+          setIsDragOver(false);
+          const file = e.dataTransfer.files?.[0];
+          if (file && isLikelyVideoFile(file)) {
+            onLoadVideoFile(file);
+          }
+        }}
       >
+        {/* Persistent HTML5 Video Layer behind transparent WebGL2 / Canvas2D */}
+        <video
+          ref={videoRef}
+          src={videoState.sourceUrl ?? undefined}
+          playsInline
+          preload="auto"
+          onLoadedMetadata={(e) => {
+            const el = e.currentTarget;
+            if (Number.isFinite(el.duration) && el.duration > 0) {
+              onVideoMetadata({
+                width: el.videoWidth || 0,
+                height: el.videoHeight || 0,
+                durationMs: Math.round(el.duration * 1000),
+              });
+            }
+          }}
+          onError={() => {
+            if (videoState.sourceUrl) {
+              onVideoDecodeError();
+            }
+          }}
+          onEnded={onVideoEnded}
+          className={`absolute inset-0 z-0 h-full w-full object-contain bg-[#111110] transition-opacity duration-150 ${
+            showVideoLayer ? 'opacity-100' : 'opacity-0 pointer-events-none'
+          }`}
+        />
+
         <canvas
           ref={canvasRef}
           onClick={(e) => {
             e.stopPropagation();
             onDeselectCue();
           }}
-          className={`block h-full w-full object-contain ${usingCanvas2d ? 'hidden' : ''}`}
+          className={`relative z-10 block h-full w-full object-contain ${usingCanvas2d ? 'hidden' : ''}`}
           aria-label="WebGL2 and WebAssembly subtitle preview canvas"
         />
 
@@ -441,9 +667,90 @@ export const WebGLViewport: React.FC<WebGLViewportProps> = ({
             e.stopPropagation();
             onDeselectCue();
           }}
-          className={`block h-full w-full object-contain ${usingCanvas2d ? '' : 'hidden'}`}
+          className={`relative z-10 block h-full w-full object-contain ${usingCanvas2d ? '' : 'hidden'}`}
           aria-label="Canvas2D fallback subtitle preview canvas"
         />
+
+        {/* Drag-and-Drop Overlay */}
+        {isDragOver && (
+          <div className="pointer-events-none absolute inset-0 z-40 flex items-center justify-center bg-[#141413]/75 text-sm font-medium text-[#F4F2ED]">
+            <div className="flex items-center gap-2.5 border border-[#1D4ED8] bg-[#141413] px-5 py-3">
+              <Upload className="h-4 w-4 text-[#3B82F6]" />
+              <span>Drop video file (MP4, WebM, MOV, MKV, AVI)</span>
+            </div>
+          </div>
+        )}
+
+        {/* Inline FFmpeg WASM Remux / Transcode Progress Overlay */}
+        {isVideoBusy && (
+          <div
+            data-keep-selection="true"
+            onClick={(e) => e.stopPropagation()}
+            className="absolute inset-0 z-40 flex items-center justify-center bg-[#141413]/85 px-6"
+          >
+            <div className="w-full max-w-md space-y-3 border border-[#D1CBC0] bg-[#141413] p-5 text-[#F4F2ED]">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2 text-xs font-semibold">
+                  <Film className="h-4 w-4 text-[#D97706]" />
+                  <span>
+                    {videoState.status === 'loading-ffmpeg'
+                      ? 'Loading FFmpeg WASM'
+                      : videoState.status === 'remuxing'
+                        ? 'Remuxing Container to MP4'
+                        : 'Transcoding to H.264 / AAC'}
+                  </span>
+                </div>
+                <span className="font-mono text-xs tabular-nums text-[#D97706]">
+                  {Math.round(videoState.progress * 100)}%
+                </span>
+              </div>
+
+              <div className="h-2 w-full bg-[#27272A]">
+                <div
+                  className="h-full bg-[#D97706] transition-all duration-150"
+                  style={{ width: `${Math.max(4, Math.min(100, videoState.progress * 100))}%` }}
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-3">
+                <span className="truncate font-mono text-[11px] text-[#A8A29E]">
+                  {videoState.message ?? videoState.fileName ?? 'Processing video…'}
+                </span>
+                <button
+                  type="button"
+                  onClick={onCancelVideoJob}
+                  className="border border-[#D1CBC0]/60 px-2.5 py-1 text-[11px] font-medium text-[#F4F2ED] hover:border-[#D9381E] hover:text-[#FCA5A5] whitespace-nowrap shrink-0"
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Video Error Banner */}
+        {videoState.status === 'error' && videoState.error && (
+          <div
+            role="alert"
+            data-keep-selection="true"
+            onClick={(e) => e.stopPropagation()}
+            className="absolute inset-x-3 top-3 z-30 flex flex-wrap items-center justify-between gap-3 border border-[#D9381E] bg-[#141413]/95 px-3.5 py-2 text-xs text-[#F4F2ED]"
+          >
+            <div className="flex min-w-0 items-center gap-2.5">
+              <AlertTriangle className="h-4 w-4 shrink-0 text-[#D9381E]" />
+              <span className="truncate font-mono text-[11px] leading-snug">
+                Video error: {videoState.error}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={onClearVideo}
+              className="border border-[#D1CBC0]/50 px-2 py-0.5 text-[11px] text-[#F4F2ED] hover:border-white whitespace-nowrap shrink-0"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
 
         {/* Top-Edge Recovery Banner on Context Loss / WebGL2 Unavailable / WASM Degradation */}
         {recoveryBannerText && (
@@ -451,7 +758,9 @@ export const WebGLViewport: React.FC<WebGLViewportProps> = ({
             role="status"
             data-keep-selection="true"
             onClick={(e) => e.stopPropagation()}
-            className="absolute inset-x-3 top-3 z-30 flex flex-wrap items-center justify-between gap-3 border border-[#D97706] bg-[#141413]/95 px-3.5 py-2 text-xs text-[#F4F2ED]"
+            className={`absolute inset-x-3 z-30 flex flex-wrap items-center justify-between gap-3 border border-[#D97706] bg-[#141413]/95 px-3.5 py-2 text-xs text-[#F4F2ED] ${
+              videoState.status === 'error' ? 'top-14' : 'top-3'
+            }`}
           >
             <div className="flex min-w-0 items-center gap-2.5">
               <AlertTriangle className="h-4 w-4 shrink-0 text-[#D97706]" />

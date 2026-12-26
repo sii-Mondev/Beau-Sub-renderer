@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   ArrowRight,
   Copy,
+  Film,
   Info,
   Mic,
   Plus,
@@ -66,6 +67,7 @@ interface DialogLinesEditorProps {
   audioMonitor: boolean;
   audioFileName: string | null;
   audioError: string | null;
+  hasVideo?: boolean;
   onAudioModeChange: (mode: AudioSourceMode) => void;
   onAudioFileSelect: (file: File) => void;
   onAudioGainChange: (gain: number) => void;
@@ -101,6 +103,7 @@ export const DialogLinesEditor: React.FC<DialogLinesEditorProps> = ({
   audioMonitor,
   audioFileName,
   audioError,
+  hasVideo = false,
   onAudioModeChange,
   onAudioFileSelect,
   onAudioGainChange,
@@ -1000,13 +1003,18 @@ export const DialogLinesEditor: React.FC<DialogLinesEditorProps> = ({
               </button>
             </div>
 
-            <div className="grid grid-cols-4 border border-[#D1CBC0] bg-[#FFFFFF] p-0.5">
+            <div
+              className={`grid border border-[#D1CBC0] bg-[#FFFFFF] p-0.5 ${
+                hasVideo ? 'grid-cols-5' : 'grid-cols-4'
+              }`}
+            >
               {(
                 [
                   ['off', 'Off'],
                   ['synth', 'Test Beat'],
                   ['file', 'Audio File'],
                   ['mic', 'Mic'],
+                  ...(hasVideo ? ([['video', 'Video']] as [AudioSourceMode, string][]) : []),
                 ] as [AudioSourceMode, string][]
               ).map(([mode, label]) => (
                 <button
@@ -1027,6 +1035,7 @@ export const DialogLinesEditor: React.FC<DialogLinesEditorProps> = ({
                 >
                   {mode === 'mic' && <Mic className="h-3 w-3" />}
                   {mode === 'file' && <Upload className="h-3 w-3" />}
+                  {mode === 'video' && <Film className="h-3 w-3" />}
                   <span>{label}</span>
                 </button>
               ))}

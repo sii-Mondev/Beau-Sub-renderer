@@ -30,6 +30,11 @@ export class AudioReactiveEngine {
   private fileObjectUrl: string | null = null;
   private fileName: string | null = null;
 
+  // Video element source (cached once per HTMLVideoElement)
+  private videoEl: HTMLVideoElement | null = null;
+  private videoSrcNode: MediaElementAudioSourceNode | null = null;
+  private videoMonitorGain: GainNode | null = null;
+
   // Microphone stream
   private micStream: MediaStream | null = null;
   private micSrcNode: MediaStreamAudioSourceNode | null = null;
@@ -109,6 +114,14 @@ export class AudioReactiveEngine {
     this.stopActiveSources();
     this.mode = nextMode;
 
+    if (this.videoMonitorGain && this.ctx) {
+      this.videoMonitorGain.gain.setTargetAtTime(
+        nextMode === 'video' || nextMode === 'off' ? 1.0 : 0.0,
+        this.ctx.currentTime,
+        0.02
+      );
+    }
+
     if (nextMode === 'off') {
       return;
     }
@@ -147,6 +160,46 @@ export class AudioReactiveEngine {
       this.micStream = stream;
       this.micSrcNode = ctx.createMediaStreamSource(stream);
       this.micSrcNode.connect(this.analyser);
+      return;
+    }
+
+    if (nextMode === 'video') {
+      if (this.videoEl) {
+        this.attachVideoElement(this.videoEl);
+      }
+      if (this.videoMonitorGain) {
+        this.videoMonitorGain.gain.setTargetAtTime(1.0, ctx.currentTime, 0.02);
+      }
+    }
+  }
+
+  public attachVideoElement(videoEl: HTMLVideoElement | null): void {
+    if (!videoEl) return;
+    const ctx = this.ensureContext();
+    if (!this.analyser || !this.monitorGain) return;
+
+    if (this.videoEl !== videoEl) {
+      if (this.videoSrcNode) {
+        try {
+          this.videoSrcNode.disconnect();
+        } catch {
+          // ignore disconnect errors
+        }
+        this.videoSrcNode = null;
+      }
+      this.videoEl = videoEl;
+    }
+
+    if (!this.videoMonitorGain) {
+      this.videoMonitorGain = ctx.createGain();
+      this.videoMonitorGain.gain.value = 1.0;
+      this.videoMonitorGain.connect(this.monitorGain);
+    }
+
+    if (!this.videoSrcNode) {
+      this.videoSrcNode = ctx.createMediaElementSource(videoEl);
+      this.videoSrcNode.connect(this.analyser);
+      this.videoSrcNode.connect(this.videoMonitorGain);
     }
   }
 
@@ -316,6 +369,15 @@ export class AudioReactiveEngine {
       this.mediaSrcNode.disconnect();
       this.mediaSrcNode = null;
     }
+    if (this.videoSrcNode) {
+      this.videoSrcNode.disconnect();
+      this.videoSrcNode = null;
+    }
+    if (this.videoMonitorGain) {
+      this.videoMonitorGain.disconnect();
+      this.videoMonitorGain = null;
+    }
+    this.videoEl = null;
     if (this.analyser) {
       this.analyser.disconnect();
       this.analyser = null;

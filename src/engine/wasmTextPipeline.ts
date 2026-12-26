@@ -1,5 +1,6 @@
 import * as hb from 'harfbuzzjs';
-import type { EffectId, StyleRule, SubtitleCue } from '../types/subtitle';
+import type { BundledFontFamily, EffectId, StyleRule, SubtitleCue } from '../types/subtitle';
+import { normalizeFontFamilyKey } from './dynamicFontLoader';
 
 export interface AtlasGlyph {
   key: string;
@@ -58,7 +59,7 @@ export interface LoadedFontLike {
   upem: number;
 }
 
-const FONT_PATHS: Record<StyleRule['fontFamily'], string> = {
+const FONT_PATHS: Record<BundledFontFamily, string> = {
   'DejaVuSans-Bold': '/fonts/DejaVuSans-Bold.ttf',
   DejaVuSans: '/fonts/DejaVuSans.ttf',
   'DejaVuSerif-Bold': '/fonts/DejaVuSerif-Bold.ttf',
@@ -275,6 +276,7 @@ export function reorderBidiRuns(
 
 export class WasmTextPipeline {
   private fonts = new Map<string, LoadedFontLike>();
+  private normalizedFontKeys = new Map<string, string>();
   private atlasSize = 1024;
   private atlasData = new Uint8Array(1024 * 1024 * 2); // RG: R = SDF distance, G = crisp coverage
   private atlasVersion = 1;
@@ -355,7 +357,7 @@ export class WasmTextPipeline {
 
     // 2. Load bundled TTF fonts into HarfBuzz WebAssembly independently
     if (typeof fetch === 'function') {
-      const families = Object.keys(FONT_PATHS) as StyleRule['fontFamily'][];
+      const families = Object.keys(FONT_PATHS) as BundledFontFamily[];
       const settled = await Promise.allSettled(
         families.map(async (family) => {
           const resp = await fetch(FONT_PATHS[family]);
@@ -368,6 +370,7 @@ export class WasmTextPipeline {
           const font = new hb.Font(face);
           const upem = face.upem || 2048;
           this.fonts.set(family, { blob, face, font, upem });
+          this.normalizedFontKeys.set(normalizeFontFamilyKey(family), family);
         })
       );
 
@@ -392,8 +395,71 @@ export class WasmTextPipeline {
    */
   public registerFontForTesting(family: string, fontLike: LoadedFontLike): void {
     this.fonts.set(family, fontLike);
+    this.normalizedFontKeys.set(normalizeFontFamilyKey(family), family);
+    this.clearGlyphCacheForFamily(family);
     this.harfbuzzReady = true;
     this.ready = true;
+  }
+
+  /**
+   * Dynamically registers raw TTF/OTF font bytes into HarfBuzz WebAssembly
+   * so WebGL2 SDF shaders render the exact uploaded or @font-face glyphs.
+   */
+  public registerCustomFont(family: string, buffer: ArrayBuffer): boolean {
+    const cleanFamily = family.trim();
+    if (!cleanFamily || !buffer || buffer.byteLength === 0) return false;
+    try {
+      const blob = new hb.Blob(buffer);
+      const face = new hb.Face(blob, 0);
+      const upem = face.upem;
+      if (!upem || upem <= 0) {
+        (face as unknown as { destroy?: () => void }).destroy?.();
+        (blob as unknown as { destroy?: () => void }).destroy?.();
+        return false;
+      }
+      const font = new hb.Font(face);
+      this.unregisterCustomFont(cleanFamily);
+      this.fonts.set(cleanFamily, { blob, face, font, upem });
+      this.normalizedFontKeys.set(normalizeFontFamilyKey(cleanFamily), cleanFamily);
+      this.clearGlyphCacheForFamily(cleanFamily);
+      this.harfbuzzReady = this.fonts.size > 0;
+      this.atlasVersion++;
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  public unregisterCustomFont(family: string): void {
+    const norm = normalizeFontFamilyKey(family);
+    const existingKey = this.normalizedFontKeys.get(norm) ?? family;
+    const entry = this.fonts.get(existingKey);
+    if (!entry) return;
+    // Never destroy bundled fallback fonts when clearing session uploads
+    if (existingKey in FONT_PATHS && normalizeFontFamilyKey(existingKey) === norm) {
+      return;
+    }
+    try {
+      (entry.font as unknown as { destroy?: () => void })?.destroy?.();
+      (entry.face as unknown as { destroy?: () => void })?.destroy?.();
+      (entry.blob as unknown as { destroy?: () => void })?.destroy?.();
+    } catch {
+      // ignore destroy errors
+    }
+    this.fonts.delete(existingKey);
+    this.normalizedFontKeys.delete(norm);
+    this.clearGlyphCacheForFamily(existingKey);
+    this.harfbuzzReady = this.fonts.size > 0;
+    this.atlasVersion++;
+  }
+
+  public clearGlyphCacheForFamily(family: string): void {
+    const prefix = `${family}:`;
+    for (const key of this.glyphCache.keys()) {
+      if (key.startsWith(prefix)) {
+        this.glyphCache.delete(key);
+      }
+    }
   }
 
   public hasLoadedFonts(): boolean {
@@ -403,6 +469,12 @@ export class WasmTextPipeline {
   public resolveFont(requestedFamily: string): { key: string; loaded: LoadedFontLike | null } {
     const direct = this.fonts.get(requestedFamily);
     if (direct) return { key: requestedFamily, loaded: direct };
+
+    const normKey = this.normalizedFontKeys.get(normalizeFontFamilyKey(requestedFamily));
+    if (normKey) {
+      const normalized = this.fonts.get(normKey);
+      if (normalized) return { key: normKey, loaded: normalized };
+    }
 
     const defaultFont = this.fonts.get('DejaVuSans-Bold');
     if (defaultFont) return { key: 'DejaVuSans-Bold', loaded: defaultFont };

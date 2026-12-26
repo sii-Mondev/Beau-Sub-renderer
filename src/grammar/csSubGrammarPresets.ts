@@ -58,7 +58,7 @@ export const GRAMMAR_PRESETS: GrammarPreset[] = [
     id: 'cssub-full',
     name: 'csSub HTML/CSS Rules (Preloaded)',
     description:
-      'Complete Tree-sitter grammar.js for <doctype csSub>, explicit <body>/<span>/<svg>/<styles> tags, layer/z-index ordering, CSS SVG shapes, and svg-rotate/svg-swing.',
+      'Complete Tree-sitter grammar.js covering all csSub TS parser rules: doctype/meta, <span>/<svg>, karaoke/ruby, Vertical/writing-mode, @font-face, @keyframes, multi-track animations, and CSS SVG shapes.',
     grammarJs: `module.exports = grammar({
   name: 'cssub',
 
@@ -133,12 +133,13 @@ export const GRAMMAR_PRESETS: GrammarPreset[] = [
       field('value', choice($.quoted_string, $.attr_unquoted)),
     ),
 
-    cue_text: $ => /(?!\\s*(?:time|(?:syll?ab(?:le|el|l)?s?|sylb?|sylla|syllble|sllable)(?:[-_]*(?:times?|tim|tme|tiem|t))?)\\s*=)[^\\r\\n<]+/i,
+    cue_text: $ => /(?!\\s*(?:time|ruby|(?:syll?ab(?:le|el|l)?s?|sylb?|sylla|syllble|sllable)(?:[-_]*(?:times?|tim|tme|tiem|t))?)\\s*=)[^\\r\\n<]+/i,
 
     cue_property: $ => choice(
       $.time_property,
       $.syllabletime_property,
       $.syllable_property,
+      $.ruby_property,
     ),
 
     svg_property: $ => choice(
@@ -164,7 +165,7 @@ export const GRAMMAR_PRESETS: GrammarPreset[] = [
 
     _syllable_key: $ => /(?:syll?ab(?:le|el|l)?s?|sylb?|sylla|syllble|sllable)/i,
     _syllable_time_key: $ => /(?:syll?ab(?:le|el|l)?s?|sylb?|sylla|sllable)[-_]*(?:times?|tim|tme|tiem|t)/i,
-    ignored_syllable_token: $ => /(?!\\s*(?:time|layer|z-index|[A-Za-z_-]+)\\s*=)[^\\s<]+/i,
+    ignored_syllable_token: $ => /(?!\\s*(?:time|ruby|layer|z-index|[A-Za-z_-]+)\\s*=)[^\\s<]+/i,
 
     syllable_property: $ => seq(
       $._syllable_key,
@@ -178,14 +179,52 @@ export const GRAMMAR_PRESETS: GrammarPreset[] = [
       repeat(choice(field('duration', $.number), $.ignored_syllable_token)),
     ),
 
+    ruby_property: $ => seq(
+      token(/[rR][uU][bB][yY]/),
+      '=',
+      repeat1(field('annotation', $.ruby_annotation)),
+    ),
+
+    ruby_annotation: $ => /(?!\\s*(?:time|ruby|(?:syll?ab(?:le|el|l)?s?|sylb?|sylla|syllble|sllable)(?:[-_]*(?:times?|tim|tme|tiem|t))?)\\s*=)[^\\s<]+/i,
+
     styles_block: $ => seq(
       '<styles>',
-      repeat($.css_rule),
+      repeat(choice($.font_face_rule, $.keyframes_rule, $.css_rule)),
       '</styles>',
+    ),
+
+    font_face_rule: $ => seq(
+      token(/@[fF][oO][nN][tT]-[fF][aA][cC][eE]/),
+      '{',
+      repeat($.css_declaration),
+      '}',
+    ),
+
+    keyframes_rule: $ => seq(
+      token(/@[kK][eE][yY][fF][rR][aA][mM][eE][sS]/),
+      field('name', $.identifier),
+      '{',
+      repeat($.keyframe_block),
+      '}',
+    ),
+
+    keyframe_block: $ => seq(
+      field('selector', $.keyframe_selector),
+      repeat(seq(',', field('selector', $.keyframe_selector))),
+      '{',
+      repeat($.css_declaration),
+      '}',
+    ),
+
+    keyframe_selector: $ => choice(
+      'from',
+      'to',
+      /\\d+(?:\\.\\d+)?%/,
     ),
 
     css_rule: $ => seq(
       field('selector', $.css_selector),
+      repeat(seq(',', field('selector', $.css_selector))),
       '{',
       repeat($.css_declaration),
       '}',
@@ -211,6 +250,408 @@ export const GRAMMAR_PRESETS: GrammarPreset[] = [
   },
 });`,
     corpusTxt: `================================================================================
+Complete csSub Showcase (All TS Parser Rules)
+================================================================================
+/* Full csSub document exercising every TS parser rule */
+<doctype csSub>
+<meta charset=utf-8>
+
+<body>
+  <span id="cue#001" class="protagonist">Form follows function
+    time = 00:00.300, 4.000
+    syllable = 4 3 4 4 4
+    syllabletime = 0.65 0.60 0.60 0.70 0.75
+  </span>
+
+  <span id="cue#002" class="hero Vertical">日本語テスト
+    time = 00:04.500 -> 00:08.500
+    syllable = 2 1 3
+    syllabletime = 1.20 0.80 1.40
+    ruby = にほん ご _
+  </span>
+
+  <svg id="svg#001" class="emblem">
+    time = 00:00.300, 4.000
+    layer = 2
+  </svg>
+
+  <svg id="svg#002" class="vector-path">
+    time = 00:04.500, 4.000
+    z-index = 0
+  </svg>
+</body>
+
+<styles>
+@font-face {
+  font-family: "MyDisplay";
+  src: url("https://example.com/MyDisplay.ttf") format("truetype");
+  font-weight: 700;
+  font-style: normal;
+}
+
+body {
+  font-family: DejaVuSans-Bold;
+  font-size: 62px;
+  letter-spacing: 0.5px;
+  color: #F4F2ED;
+  karaoke-color: #EAB308;
+  outline-color: #141413;
+  outline-width: 3.4;
+  shadow-offset: 3px 4px;
+  shadow-color: #09090B;
+  effect: wipe-glow;
+  effect-intensity: 1.0;
+  effect-speed: 1.0;
+  align: center;
+  bottom-margin: 118px;
+}
+
+.protagonist, .hero {
+  font-family: "MyDisplay";
+  left: 10.42%;
+  top: 46.3%;
+  vertical-align: top;
+  opacity: 0.95;
+  filter: blur(1px);
+  animation: assMove_cue1 4s linear both, assFade_cue1 4s linear both, assBlur_cue1 4s linear both;
+  animation-delay: -1500ms;
+  animation-play-state: paused;
+  layer: 1;
+  effect: bauhaus-slide;
+}
+
+.Vertical {
+  writing-mode: vertical-rl;
+  karaoke-color: #D9381E;
+}
+
+.emblem {
+  shape: polygon;
+  points: 70,14 126,114 14,114;
+  width: 140px;
+  height: 140px;
+  fill: #EAB308;
+  fill-opacity: 0.9;
+  stroke: #141413;
+  stroke-width: 5;
+  stroke-opacity: 1;
+  scale: 1.0;
+  effect: svg-rotate;
+}
+
+.vector-path {
+  shape: path;
+  view-box: 0 0 140 120;
+  d: M 70 0 L 140 120 L 0 120 Z;
+  fill: #1D4ED8;
+  effect: svg-swing;
+}
+
+@keyframes assMove_cue1 {
+  0%, 12.5% { left: 10.42%; top: 46.3%; }
+  62.5%, 100% { left: 41.67%; top: 46.3%; }
+}
+
+@keyframes assFade_cue1 {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes assBlur_cue1 {
+  0% { filter: blur(1px); }
+  100% { filter: blur(5px); }
+}
+</styles>
+--------------------------------------------------------------------------------
+(source_file
+  (comment)
+  (doctype_declaration
+    format: (identifier))
+  (meta_declaration
+    key: (identifier)
+    value: (attr_unquoted))
+  (body_block
+    (cue_span
+      (attribute
+        name: (identifier)
+        value: (quoted_string))
+      (attribute
+        name: (identifier)
+        value: (quoted_string))
+      text: (cue_text)
+      (cue_property
+        (time_property
+          start: (timestamp)
+          duration: (number)))
+      (cue_property
+        (syllable_property
+          count: (integer)
+          count: (integer)
+          count: (integer)
+          count: (integer)
+          count: (integer)))
+      (cue_property
+        (syllabletime_property
+          duration: (number)
+          duration: (number)
+          duration: (number)
+          duration: (number)
+          duration: (number))))
+    (cue_span
+      (attribute
+        name: (identifier)
+        value: (quoted_string))
+      (attribute
+        name: (identifier)
+        value: (quoted_string))
+      text: (cue_text)
+      (cue_property
+        (time_property
+          start: (timestamp)
+          end: (timestamp)))
+      (cue_property
+        (syllable_property
+          count: (integer)
+          count: (integer)
+          count: (integer)))
+      (cue_property
+        (syllabletime_property
+          duration: (number)
+          duration: (number)
+          duration: (number)))
+      (cue_property
+        (ruby_property
+          annotation: (ruby_annotation)
+          annotation: (ruby_annotation)
+          annotation: (ruby_annotation))))
+    (cue_svg
+      (attribute
+        name: (identifier)
+        value: (quoted_string))
+      (attribute
+        name: (identifier)
+        value: (quoted_string))
+      (svg_property
+        (time_property
+          start: (timestamp)
+          duration: (number)))
+      (svg_property
+        (layer_property
+          depth: (signed_number))))
+    (cue_svg
+      (attribute
+        name: (identifier)
+        value: (quoted_string))
+      (attribute
+        name: (identifier)
+        value: (quoted_string))
+      (svg_property
+        (time_property
+          start: (timestamp)
+          duration: (number)))
+      (svg_property
+        (layer_property
+          depth: (signed_number)))))
+  (styles_block
+    (font_face_rule
+      (css_declaration
+        property: (css_property_name)
+        value: (css_value))
+      (css_declaration
+        property: (css_property_name)
+        value: (css_value))
+      (css_declaration
+        property: (css_property_name)
+        value: (css_value))
+      (css_declaration
+        property: (css_property_name)
+        value: (css_value)))
+    (css_rule
+      selector: (css_selector)
+      (css_declaration
+        property: (css_property_name)
+        value: (css_value))
+      (css_declaration
+        property: (css_property_name)
+        value: (css_value))
+      (css_declaration
+        property: (css_property_name)
+        value: (css_value))
+      (css_declaration
+        property: (css_property_name)
+        value: (css_value))
+      (css_declaration
+        property: (css_property_name)
+        value: (css_value))
+      (css_declaration
+        property: (css_property_name)
+        value: (css_value))
+      (css_declaration
+        property: (css_property_name)
+        value: (css_value))
+      (css_declaration
+        property: (css_property_name)
+        value: (css_value))
+      (css_declaration
+        property: (css_property_name)
+        value: (css_value))
+      (css_declaration
+        property: (css_property_name)
+        value: (css_value))
+      (css_declaration
+        property: (css_property_name)
+        value: (css_value))
+      (css_declaration
+        property: (css_property_name)
+        value: (css_value))
+      (css_declaration
+        property: (css_property_name)
+        value: (css_value))
+      (css_declaration
+        property: (css_property_name)
+        value: (css_value)))
+    (css_rule
+      selector: (css_selector)
+      selector: (css_selector)
+      (css_declaration
+        property: (css_property_name)
+        value: (css_value))
+      (css_declaration
+        property: (css_property_name)
+        value: (css_value))
+      (css_declaration
+        property: (css_property_name)
+        value: (css_value))
+      (css_declaration
+        property: (css_property_name)
+        value: (css_value))
+      (css_declaration
+        property: (css_property_name)
+        value: (css_value))
+      (css_declaration
+        property: (css_property_name)
+        value: (css_value))
+      (css_declaration
+        property: (css_property_name)
+        value: (css_value))
+      (css_declaration
+        property: (css_property_name)
+        value: (css_value))
+      (css_declaration
+        property: (css_property_name)
+        value: (css_value))
+      (css_declaration
+        property: (css_property_name)
+        value: (css_value))
+      (css_declaration
+        property: (css_property_name)
+        value: (css_value)))
+    (css_rule
+      selector: (css_selector)
+      (css_declaration
+        property: (css_property_name)
+        value: (css_value))
+      (css_declaration
+        property: (css_property_name)
+        value: (css_value)))
+    (css_rule
+      selector: (css_selector)
+      (css_declaration
+        property: (css_property_name)
+        value: (css_value))
+      (css_declaration
+        property: (css_property_name)
+        value: (css_value))
+      (css_declaration
+        property: (css_property_name)
+        value: (css_value))
+      (css_declaration
+        property: (css_property_name)
+        value: (css_value))
+      (css_declaration
+        property: (css_property_name)
+        value: (css_value))
+      (css_declaration
+        property: (css_property_name)
+        value: (css_value))
+      (css_declaration
+        property: (css_property_name)
+        value: (css_value))
+      (css_declaration
+        property: (css_property_name)
+        value: (css_value))
+      (css_declaration
+        property: (css_property_name)
+        value: (css_value))
+      (css_declaration
+        property: (css_property_name)
+        value: (css_value))
+      (css_declaration
+        property: (css_property_name)
+        value: (css_value)))
+    (css_rule
+      selector: (css_selector)
+      (css_declaration
+        property: (css_property_name)
+        value: (css_value))
+      (css_declaration
+        property: (css_property_name)
+        value: (css_value))
+      (css_declaration
+        property: (css_property_name)
+        value: (css_value))
+      (css_declaration
+        property: (css_property_name)
+        value: (css_value))
+      (css_declaration
+        property: (css_property_name)
+        value: (css_value)))
+    (keyframes_rule
+      name: (identifier)
+      (keyframe_block
+        selector: (keyframe_selector)
+        selector: (keyframe_selector)
+        (css_declaration
+          property: (css_property_name)
+          value: (css_value))
+        (css_declaration
+          property: (css_property_name)
+          value: (css_value)))
+      (keyframe_block
+        selector: (keyframe_selector)
+        selector: (keyframe_selector)
+        (css_declaration
+          property: (css_property_name)
+          value: (css_value))
+        (css_declaration
+          property: (css_property_name)
+          value: (css_value))))
+    (keyframes_rule
+      name: (identifier)
+      (keyframe_block
+        selector: (keyframe_selector)
+        (css_declaration
+          property: (css_property_name)
+          value: (css_value)))
+      (keyframe_block
+        selector: (keyframe_selector)
+        (css_declaration
+          property: (css_property_name)
+          value: (css_value))))
+    (keyframes_rule
+      name: (identifier)
+      (keyframe_block
+        selector: (keyframe_selector)
+        (css_declaration
+          property: (css_property_name)
+          value: (css_value)))
+      (keyframe_block
+        selector: (keyframe_selector)
+        (css_declaration
+          property: (css_property_name)
+          value: (css_value))))))
+
+================================================================================
 Valid csSub File with Explicit Closing Tags & Syllable Counts
 ================================================================================
 /*this is a valid csSub file*/
@@ -448,6 +889,174 @@ Forgiving Doctype, Ignored Meta Charset & Fuzzy Optional Syllable Typos
           duration: (number)
           (ignored_syllable_token)
           duration: (number))))))
+
+================================================================================
+CSS @keyframes Motion Stops & Animation Shorthand
+================================================================================
+<styles>
+.cue-move {
+  left: 10.42%;
+  top: 46.3%;
+  vertical-align: top;
+  animation: move-cue-001 4s linear both;
+}
+
+@keyframes move-cue-001 {
+  12.5% { left: 10.42%; top: 46.3%; }
+  62.5% { left: 41.67%; top: 46.3%; }
+}
+</styles>
+--------------------------------------------------------------------------------
+(source_file
+  (styles_block
+    (css_rule
+      selector: (css_selector)
+      (css_declaration
+        property: (css_property_name)
+        value: (css_value))
+      (css_declaration
+        property: (css_property_name)
+        value: (css_value))
+      (css_declaration
+        property: (css_property_name)
+        value: (css_value))
+      (css_declaration
+        property: (css_property_name)
+        value: (css_value)))
+    (keyframes_rule
+      name: (identifier)
+      (keyframe_block
+        selector: (keyframe_selector)
+        (css_declaration
+          property: (css_property_name)
+          value: (css_value))
+        (css_declaration
+          property: (css_property_name)
+          value: (css_value)))
+      (keyframe_block
+        selector: (keyframe_selector)
+        (css_declaration
+          property: (css_property_name)
+          value: (css_value))
+        (css_declaration
+          property: (css_property_name)
+          value: (css_value))))))
+
+================================================================================
+Unified Multi-Tag Animation & Comma-Separated @keyframes Stops
+================================================================================
+<styles>
+.cue-unified {
+  animation: assMove_cue1 4s linear both, assFade_cue1 4s linear both, assBlur_cue1 4s linear both;
+  animation-delay: -1500ms;
+  animation-play-state: paused;
+}
+
+@keyframes assMove_cue1 {
+  0%, 12.5% { left: 5.21%; top: 18.52%; }
+  62.5%, 100% { left: 26.04%; top: 18.52%; }
+}
+</styles>
+--------------------------------------------------------------------------------
+(source_file
+  (styles_block
+    (css_rule
+      selector: (css_selector)
+      (css_declaration
+        property: (css_property_name)
+        value: (css_value))
+      (css_declaration
+        property: (css_property_name)
+        value: (css_value))
+      (css_declaration
+        property: (css_property_name)
+        value: (css_value)))
+    (keyframes_rule
+      name: (identifier)
+      (keyframe_block
+        selector: (keyframe_selector)
+        selector: (keyframe_selector)
+        (css_declaration
+          property: (css_property_name)
+          value: (css_value))
+        (css_declaration
+          property: (css_property_name)
+          value: (css_value)))
+      (keyframe_block
+        selector: (keyframe_selector)
+        selector: (keyframe_selector)
+        (css_declaration
+          property: (css_property_name)
+          value: (css_value))
+        (css_declaration
+          property: (css_property_name)
+          value: (css_value))))))
+
+================================================================================
+Dynamic @font-face Declaration Inside Styles
+================================================================================
+<styles>
+@font-face {
+  font-family: "MyDisplay";
+  src: url("https://example.com/MyDisplay.ttf") format("truetype");
+  font-weight: 700;
+}
+</styles>
+--------------------------------------------------------------------------------
+(source_file
+  (styles_block
+    (font_face_rule
+      (css_declaration
+        property: (css_property_name)
+        value: (css_value))
+      (css_declaration
+        property: (css_property_name)
+        value: (css_value))
+      (css_declaration
+        property: (css_property_name)
+        value: (css_value)))))
+
+================================================================================
+Vertical Writing Class & Optional Furigana Ruby Property
+================================================================================
+<body>
+<span id="cue#vert" class="Vertical">日本語テスト
+  time = 00:02.000, 4.000
+  syllable = 2 1 3
+  syllabletime = 1.20 0.80 1.40
+  ruby = にほん ご _
+</span>
+</body>
+--------------------------------------------------------------------------------
+(source_file
+  (body_block
+    (cue_span
+      (attribute
+        name: (identifier)
+        value: (quoted_string))
+      (attribute
+        name: (identifier)
+        value: (quoted_string))
+      text: (cue_text)
+      (cue_property
+        (time_property
+          start: (timestamp)
+          duration: (number)))
+      (cue_property
+        (syllable_property
+          count: (integer)
+          count: (integer)
+          count: (integer)))
+      (cue_property
+        (syllabletime_property
+          duration: (number)
+          duration: (number)
+          duration: (number)))
+      (cue_property
+        (ruby_property
+          annotation: (ruby_annotation)
+          annotation: (ruby_annotation)
+          annotation: (ruby_annotation))))))
 
 ================================================================================
 Unclosed Span Tag Expects Error
