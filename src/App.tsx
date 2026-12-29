@@ -18,6 +18,7 @@ import { DynamicFontLoader } from './engine/dynamicFontLoader';
 import { WasmTextPipeline } from './engine/wasmTextPipeline';
 import { downloadCppSourceZip } from './export/cppProjectGenerator';
 import { GRAMMAR_PRESETS } from './grammar/csSubGrammarPresets';
+import { compileGrammarJs, runCorpusSuite } from './grammar/treeSitterDsl';
 import {
   buildAutoWordSyllables,
   buildSyllablesFromCounts,
@@ -35,6 +36,7 @@ import type {
   BackdropPattern,
   BottomWorkspaceTab,
   CssSubDocument,
+  GrammarLabTab,
   KaraokeSyllable,
   LoadedCustomFont,
   ResolutionPreset,
@@ -85,6 +87,8 @@ function readSavedCsSubSource(): string {
 export default function App() {
   const [bottomTab, setBottomTab] = useState<BottomWorkspaceTab>('prototype');
   const [activeView, setActiveView] = useState<StudioView>('studio');
+  const [grammarTab, setGrammarTab] = useState<GrammarLabTab>('results');
+  const [grammarRunNonce, setGrammarRunNonce] = useState<number>(0);
   const [grammarJs, setGrammarJs] = useState<string>(() => {
     try {
       return (
@@ -108,6 +112,20 @@ export default function App() {
     }
   });
   const [csSubSource, setCsSubSource] = useState<string>(() => readSavedCsSubSource());
+  const grammarHeaderStats = useMemo(() => {
+    void grammarRunNonce;
+    if (bottomTab !== 'grammar') return { passed: 0, total: 0 };
+    try {
+      const compiled = compileGrammarJs(grammarJs);
+      const results = runCorpusSuite(compiled, corpusTxt);
+      return {
+        passed: results.filter((r) => r.passed).length,
+        total: results.length,
+      };
+    } catch {
+      return { passed: 0, total: 0 };
+    }
+  }, [bottomTab, grammarJs, corpusTxt, grammarRunNonce]);
   const [glyphFragSrc, setGlyphFragSrc] = useState<string>(() => {
     try {
       return (
@@ -1172,6 +1190,9 @@ export default function App() {
       onClearFonts={handleClearFonts}
       onCopyFontFamily={handleCopyFontFamily}
       onDismissFontError={() => setFontUploadError(null)}
+      onSceneEffectChange={(effect) => {
+        handleUpdateStyleRule('body', { sceneEffect: effect });
+      }}
     />
   );
 
@@ -1217,38 +1238,63 @@ export default function App() {
             <span>csSub</span>
           </button>
 
-          {/* Zone 2: Prototype Sub-View Navigation Links */}
+          {/* Zone 2: Context-specific Navigation Tabs */}
           <nav
             className="hidden items-center gap-6 md:flex"
-            aria-label="Prototype sections"
+            aria-label={bottomTab === 'grammar' ? 'Grammar Lab sections' : 'Prototype sections'}
           >
-            {(
-              [
-                ['studio', 'Studio'],
-                ['shaders', 'Shader Lab'],
-                ['ass-converter', 'ASS Converter'],
-                ['source', 'Desktop Source'],
-              ] as [StudioView, string][]
-            ).map(([view, label]) => {
-              const active = bottomTab === 'prototype' && activeView === view;
-              return (
-                <button
-                  key={view}
-                  type="button"
-                  onClick={() => {
-                    setBottomTab('prototype');
-                    setActiveView(view);
-                  }}
-                  className={`border-b-2 py-4 text-sm font-medium whitespace-nowrap shrink-0 transition-colors ${
-                    active
-                      ? 'border-[#D9381E] text-[#141413]'
-                      : 'border-transparent text-[#57534E] hover:text-[#141413]'
-                  }`}
-                >
-                  {label}
-                </button>
-              );
-            })}
+            {bottomTab === 'grammar'
+              ? (
+                  [
+                    ['results', `Results (${grammarHeaderStats.passed}/${grammarHeaderStats.total})`],
+                    ['corpus', 'Corpus (=== / ---)'],
+                    ['probe', 'Active .cssub Probe'],
+                    ['corpus-prep', 'Corpus Prep'],
+                  ] as [GrammarLabTab, string][]
+                ).map(([tabKey, label]) => {
+                  const active = grammarTab === tabKey;
+                  return (
+                    <button
+                      key={tabKey}
+                      type="button"
+                      onClick={() => setGrammarTab(tabKey)}
+                      className={`border-b-2 py-4 text-sm font-medium whitespace-nowrap shrink-0 transition-colors ${
+                        active
+                          ? 'border-[#D9381E] text-[#141413]'
+                          : 'border-transparent text-[#57534E] hover:text-[#141413]'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  );
+                })
+              : (
+                  [
+                    ['studio', 'Studio'],
+                    ['shaders', 'Shader Lab'],
+                    ['ass-converter', 'ASS Converter'],
+                    ['source', 'Desktop Source'],
+                  ] as [StudioView, string][]
+                ).map(([view, label]) => {
+                  const active = activeView === view;
+                  return (
+                    <button
+                      key={view}
+                      type="button"
+                      onClick={() => {
+                        setBottomTab('prototype');
+                        setActiveView(view);
+                      }}
+                      className={`border-b-2 py-4 text-sm font-medium whitespace-nowrap shrink-0 transition-colors ${
+                        active
+                          ? 'border-[#D9381E] text-[#141413]'
+                          : 'border-transparent text-[#57534E] hover:text-[#141413]'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
           </nav>
 
           {/* Zone 3: 1 primary CTA */}
@@ -1272,33 +1318,56 @@ export default function App() {
           </div>
         </div>
 
-        {/* Mobile Prototype view switcher */}
+        {/* Mobile view switcher */}
         <div className="flex items-center gap-4 overflow-x-auto border-t border-[#D1CBC0] px-4 py-2 md:hidden">
-          {(
-            [
-              ['studio', 'Studio'],
-              ['shaders', 'Shader Lab'],
-              ['ass-converter', 'ASS Converter'],
-              ['source', 'Desktop Source'],
-            ] as [StudioView, string][]
-          ).map(([view, label]) => {
-            const active = bottomTab === 'prototype' && activeView === view;
-            return (
-              <button
-                key={view}
-                type="button"
-                onClick={() => {
-                  setBottomTab('prototype');
-                  setActiveView(view);
-                }}
-                className={`text-xs font-semibold whitespace-nowrap shrink-0 ${
-                  active ? 'text-[#D9381E]' : 'text-[#57534E]'
-                }`}
-              >
-                {label}
-              </button>
-            );
-          })}
+          {bottomTab === 'grammar'
+            ? (
+                [
+                  ['results', `Results (${grammarHeaderStats.passed}/${grammarHeaderStats.total})`],
+                  ['corpus', 'Corpus (=== / ---)'],
+                  ['probe', 'Active .cssub Probe'],
+                  ['corpus-prep', 'Corpus Prep'],
+                ] as [GrammarLabTab, string][]
+              ).map(([tabKey, label]) => {
+                const active = grammarTab === tabKey;
+                return (
+                  <button
+                    key={tabKey}
+                    type="button"
+                    onClick={() => setGrammarTab(tabKey)}
+                    className={`text-xs font-semibold whitespace-nowrap shrink-0 ${
+                      active ? 'text-[#D9381E]' : 'text-[#57534E]'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                );
+              })
+            : (
+                [
+                  ['studio', 'Studio'],
+                  ['shaders', 'Shader Lab'],
+                  ['ass-converter', 'ASS Converter'],
+                  ['source', 'Desktop Source'],
+                ] as [StudioView, string][]
+              ).map(([view, label]) => {
+                const active = activeView === view;
+                return (
+                  <button
+                    key={view}
+                    type="button"
+                    onClick={() => {
+                      setBottomTab('prototype');
+                      setActiveView(view);
+                    }}
+                    className={`text-xs font-semibold whitespace-nowrap shrink-0 ${
+                      active ? 'text-[#D9381E]' : 'text-[#57534E]'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
         </div>
       </header>
 
@@ -1422,9 +1491,13 @@ export default function App() {
 
         {bottomTab === 'grammar' && (
           <GrammarLabView
+            activeTab={grammarTab}
+            onTabChange={setGrammarTab}
             grammarJs={grammarJs}
             corpusTxt={corpusTxt}
             activeCsSubSource={csSubSource}
+            runNonce={grammarRunNonce}
+            onRunSuite={() => setGrammarRunNonce((n) => n + 1)}
             onChangeGrammarJs={setGrammarJs}
             onChangeCorpusTxt={setCorpusTxt}
             onLoadCsSubSource={handleChangeCsSubSource}

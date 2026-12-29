@@ -1,5 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import {
+  CORPUS_TEST_GROUPS,
+  classifyCorpusTestItem,
+  groupCorpusTestResults,
+} from '../src/grammar/corpusTestGroups';
 import { GRAMMAR_PRESETS } from '../src/grammar/csSubGrammarPresets';
 import {
   compileGrammarJs,
@@ -72,4 +77,58 @@ test('updateCorpusCaseInput edits only the targeted fixture and preserves raw wh
   assert.equal(getCorpusCaseRawInput(emptied, 0), '');
   assert.equal(parseCorpusSuite(emptied).length, 2);
   assert.equal(parseCorpusSuite(emptied)[1].input, '<broken');
+});
+
+test('corpus preparation groups existing items accurately across the 5 ordered categories', () => {
+  assert.deepEqual(
+    CORPUS_TEST_GROUPS.map((g) => g.id),
+    [
+      'tag-property',
+      'combination-nesting',
+      'malformed-input',
+      'text-edge-cases',
+      'timing-effects',
+    ]
+  );
+
+  // Titles containing English "&" should still classify as tag-property rather than text-edge-cases
+  assert.equal(
+    classifyCorpusTestItem(
+      'Valid csSub File with Explicit Closing Tags & Syllable Counts',
+      '<body><span id="c1">Hello</span></body>',
+      false
+    ),
+    'tag-property'
+  );
+  assert.equal(
+    classifyCorpusTestItem('Unclosed Span Tag Expects Error', '<span id="x">', true),
+    'malformed-input'
+  );
+  assert.equal(
+    classifyCorpusTestItem('Arrow Timestamp Range Syntax', '00:00.00 --> 00:02.00', false),
+    'timing-effects'
+  );
+  assert.equal(
+    classifyCorpusTestItem('Vertical Writing Class & Optional Furigana Ruby Property', '東京', false),
+    'text-edge-cases'
+  );
+
+  const preset = GRAMMAR_PRESETS[0];
+  const compiled = compileGrammarJs(preset.grammarJs);
+  const results = runCorpusSuite(compiled, preset.corpusTxt);
+  const rawInputs = results.map((_, idx) => getCorpusCaseRawInput(preset.corpusTxt, idx));
+
+  const grouped = groupCorpusTestResults(results, rawInputs);
+  let totalGrouped = 0;
+  for (const g of CORPUS_TEST_GROUPS) {
+    totalGrouped += grouped.get(g.id)?.length ?? 0;
+  }
+  assert.equal(totalGrouped, results.length);
+
+  // Override moves an item to a custom group
+  const firstItem = results[0].name;
+  const overridden = groupCorpusTestResults(results, rawInputs, {
+    [firstItem]: 'timing-effects',
+  });
+  assert.ok(overridden.get('timing-effects')?.some((it) => it.result.name === firstItem && it.isOverridden));
 });

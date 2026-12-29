@@ -67,7 +67,17 @@ export type SceneEffectId =
   | 'confetti'
   | 'hearts'
   | 'matrix'
-  | 'old-movie';
+  | 'old-movie'
+  | 'light-spell-gemini'
+  | 'light-element-2-axis'
+  | 'light-element-3-axis'
+  | 'light-element-4-axis';
+
+export type SvgSceneEffectId =
+  | 'light-spell-gemini'
+  | 'light-element-2-axis'
+  | 'light-element-3-axis'
+  | 'light-element-4-axis';
 
 export type SvgShapeType = 'none' | 'rect' | 'circle' | 'ellipse' | 'polygon' | 'path';
 
@@ -80,6 +90,8 @@ export type BackdropPattern =
 export type ResolutionPreset = '1080p' | '720p';
 
 export type BottomWorkspaceTab = 'prototype' | 'grammar';
+
+export type GrammarLabTab = 'results' | 'corpus' | 'probe' | 'corpus-prep';
 
 export type StudioView = 'studio' | 'shaders' | 'ass-converter' | 'source';
 

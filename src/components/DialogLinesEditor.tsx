@@ -387,9 +387,20 @@ export const DialogLinesEditor: React.FC<DialogLinesEditorProps> = ({
                   className="border border-[#D1CBC0] bg-[#F4F2ED] px-2 py-1 font-mono text-xs text-[#141413] focus:border-[#1D4ED8] focus:outline-none"
                 >
                   <optgroup label="Canvas-Wide Effects · Atmospheric & Overlay">
-                    {CANVAS_SCENE_PRESETS.map((preset) => (
+                    {CANVAS_SCENE_PRESETS.filter(
+                      (p) => p.subgroup !== 'SVG Vector'
+                    ).map((preset) => (
                       <option key={preset.id} value={preset.id}>
                         {preset.id}
+                      </option>
+                    ))}
+                  </optgroup>
+                  <optgroup label="Canvas-Wide Effects · SVG Light Spells">
+                    {CANVAS_SCENE_PRESETS.filter(
+                      (p) => p.subgroup === 'SVG Vector'
+                    ).map((preset) => (
+                      <option key={preset.id} value={preset.id}>
+                        {preset.label}
                       </option>
                     ))}
                   </optgroup>
@@ -421,7 +432,7 @@ export const DialogLinesEditor: React.FC<DialogLinesEditorProps> = ({
                   </div>
                 )}
                 <span className="text-[11px] text-[#57534E] whitespace-nowrap">
-                  WebGL2 preview only
+                  Live preview overlay
                 </span>
               </div>
 

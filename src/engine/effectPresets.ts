@@ -1,4 +1,4 @@
-import type { EffectId, SceneEffectId, StyleRule, SubtitleCue } from '../types/subtitle';
+import type { EffectId, SceneEffectId, StyleRule, SubtitleCue, SvgSceneEffectId } from '../types/subtitle';
 
 export type EffectScope = 'cue' | 'canvas';
 
@@ -96,7 +96,14 @@ export const CANVAS_SCENE_PRESETS: readonly EffectPresetMeta[] = [
   { id: 'hearts', label: 'hearts', scope: 'canvas', subgroup: 'Atmospheric & Overlay', summary: 'Floating rising heart silhouettes' },
   { id: 'matrix', label: 'matrix', scope: 'canvas', subgroup: 'Atmospheric & Overlay', summary: 'Vertical digital rain scan columns' },
   { id: 'old-movie', label: 'old-movie', scope: 'canvas', subgroup: 'Atmospheric & Overlay', summary: 'Film vignette, grain, flicker, and scratches' },
+  { id: 'light-spell-gemini', label: 'Light Spell (Gemini Flash)', scope: 'canvas', subgroup: 'SVG Vector', summary: 'Sequential ink-to-light 3-axis sigil draw-in, ignition glow, and slow spin' },
+  { id: 'light-element-2-axis', label: 'Light Element · 2-Axis (ChatGPT)', scope: 'canvas', subgroup: 'SVG Vector', summary: '2-fold radial mirror light spell SVG overlay' },
+  { id: 'light-element-3-axis', label: 'Light Element · 3-Axis (ChatGPT)', scope: 'canvas', subgroup: 'SVG Vector', summary: '3-fold radial mirror light spell SVG overlay' },
+  { id: 'light-element-4-axis', label: 'Light Element · 4-Axis (ChatGPT)', scope: 'canvas', subgroup: 'SVG Vector', summary: '4-fold radial mirror light spell SVG overlay' },
 ];
+
+export const SVG_SCENE_EFFECT_PRESETS: readonly EffectPresetMeta[] =
+  CANVAS_SCENE_PRESETS.filter((p) => p.subgroup === 'SVG Vector');
 
 export const ALL_EFFECT_PRESETS: readonly EffectPresetMeta[] = [
   ...CUE_EFFECT_PRESETS,
@@ -111,6 +118,14 @@ export const SCENE_EFFECT_IDS = new Set<SceneEffectId>(
   CANVAS_SCENE_PRESETS.map((p) => p.id as SceneEffectId)
 );
 
+export const SVG_SCENE_EFFECT_IDS = new Set<SceneEffectId>(
+  SVG_SCENE_EFFECT_PRESETS.map((p) => p.id as SceneEffectId)
+);
+
+export function isSvgSceneEffect(effect: SceneEffectId): effect is SvgSceneEffectId {
+  return SVG_SCENE_EFFECT_IDS.has(effect);
+}
+
 export const SCENE_EFFECT_INDEX: Record<SceneEffectId, number> = {
   none: 0,
   snow: 1,
@@ -121,6 +136,10 @@ export const SCENE_EFFECT_INDEX: Record<SceneEffectId, number> = {
   hearts: 6,
   matrix: 7,
   'old-movie': 8,
+  'light-spell-gemini': 0,
+  'light-element-2-axis': 0,
+  'light-element-3-axis': 0,
+  'light-element-4-axis': 0,
 };
 
 export const CUE_EFFECT_SUBGROUP_ORDER: readonly EffectSubgroup[] = [

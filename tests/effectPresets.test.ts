@@ -9,7 +9,9 @@ import {
   CUE_EFFECT_PRESETS,
   SCENE_EFFECT_IDS,
   SCENE_EFFECT_INDEX,
+  SVG_SCENE_EFFECT_PRESETS,
   groupCueEffectPresets,
+  isSvgSceneEffect,
   resolveActiveSceneEffect,
 } from '../src/engine/effectPresets';
 import { evaluateCue3DEffect } from '../src/engine/transform3d';
@@ -29,7 +31,14 @@ const EXPECTED_CANVAS_EFFECTS: SceneEffectId[] = [
   'old-movie',
 ];
 
-test('preset registry contains all CSS cue effects, built-ins, and 8 canvas effects with unique IDs', () => {
+const EXPECTED_SVG_SCENE_EFFECTS: SceneEffectId[] = [
+  'light-spell-gemini',
+  'light-element-2-axis',
+  'light-element-3-axis',
+  'light-element-4-axis',
+];
+
+test('preset registry contains all CSS cue effects, built-ins, 8 GLSL scene effects, and 4 SVG light-element overlays with unique IDs', () => {
   const cssSrc = fs.readFileSync(
     path.resolve(process.cwd(), 'tests/advanced-effects.css'),
     'utf8'
@@ -52,13 +61,20 @@ test('preset registry contains all CSS cue effects, built-ins, and 8 canvas effe
 
   assert.equal(CUE_EFFECT_PRESETS.length, 52);
   assert.equal(CUE_EFFECT_IDS.size, 52);
-  assert.equal(CANVAS_SCENE_PRESETS.length, 9); // none + 8 scene effects
-  assert.equal(SCENE_EFFECT_IDS.size, 9);
-  assert.equal(ALL_EFFECT_PRESETS.length, 61);
+  assert.equal(CANVAS_SCENE_PRESETS.length, 13); // none + 8 GLSL scene effects + 4 SVG light-element overlays
+  assert.equal(SVG_SCENE_EFFECT_PRESETS.length, 4);
+  assert.equal(SCENE_EFFECT_IDS.size, 13);
+  assert.equal(ALL_EFFECT_PRESETS.length, 65);
 
   for (const id of EXPECTED_CANVAS_EFFECTS) {
     assert.ok(SCENE_EFFECT_IDS.has(id), `Missing canvas effect: ${id}`);
     assert.ok(SCENE_EFFECT_INDEX[id] >= 1 && SCENE_EFFECT_INDEX[id] <= 8);
+    assert.equal(isSvgSceneEffect(id), false);
+  }
+  for (const id of EXPECTED_SVG_SCENE_EFFECTS) {
+    assert.ok(SCENE_EFFECT_IDS.has(id), `Missing SVG scene effect: ${id}`);
+    assert.equal(SCENE_EFFECT_INDEX[id], 0);
+    assert.equal(isSvgSceneEffect(id), true);
   }
   assert.equal(SCENE_EFFECT_INDEX.none, 0);
 
@@ -90,7 +106,7 @@ test('csSubParser accepts all 52 cue effects and round-trips scene-effect proper
     );
   }
 
-  for (const scene of EXPECTED_CANVAS_EFFECTS) {
+  for (const scene of [...EXPECTED_CANVAS_EFFECTS, ...EXPECTED_SVG_SCENE_EFFECTS]) {
     const src = `
 <body>
   <span id="c1" class="c1">
@@ -273,5 +289,31 @@ test('SCENE_EFFECT_FRAG_SRC declares all required uniforms and balanced braces',
       SCENE_EFFECT_FRAG_SRC.includes(`u_sceneEffect == ${i}`),
       `Missing shader branch for u_sceneEffect == ${i}`
     );
+  }
+});
+
+test('light-element SVG overlay CSS and component define all four presets with valid xmlns', () => {
+  const css = fs.readFileSync(path.resolve(process.cwd(), 'src/index.css'), 'utf8');
+  const comp = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/LightSpellSvgOverlay.tsx'),
+    'utf8'
+  );
+  assert.ok(comp.includes('xmlns="http://www.w3.org/2000/svg"'));
+  assert.ok(!comp.includes('xmlns="http://w3.org"'));
+  for (const cls of [
+    'light-spell-stage-overlay--gemini',
+    'light-element-spell--2-axis',
+    'light-element-spell--3-axis',
+    'light-element-spell--4-axis',
+    '@keyframes geminiDrawStroke',
+    '@keyframes geminiInkToLight',
+    '@keyframes geminiIgniteGlow',
+    '@keyframes geminiSlowSpin',
+    '@keyframes light-spell-draw',
+    '@keyframes light-spell-arrive',
+    '@keyframes light-spell-breathe',
+    '@keyframes light-spell-core',
+  ]) {
+    assert.ok(css.includes(cls), `Missing CSS token: ${cls}`);
   }
 });
