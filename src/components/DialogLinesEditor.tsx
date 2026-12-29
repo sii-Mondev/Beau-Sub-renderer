@@ -11,11 +11,19 @@ import {
   Radio,
   RotateCcw,
   Scissors,
+  Search,
+  Sparkles,
   Trash2,
   Upload,
   Volume2,
   VolumeX,
+  X,
 } from 'lucide-react';
+import {
+  CANVAS_SCENE_PRESETS,
+  CUE_EFFECT_PRESETS,
+  groupCueEffectPresets,
+} from '../engine/effectPresets';
 import { DEFAULT_BAUHAUS_SVG } from '../engine/vectorOverlayRasterizer';
 import {
   buildAutoWordSyllables,
@@ -34,6 +42,7 @@ import type {
   CssSubDocument,
   EffectId,
   ParseDiagnostic,
+  SceneEffectId,
   StyleRule,
   SubtitleCue,
   SvgCue,
@@ -129,6 +138,54 @@ export const DialogLinesEditor: React.FC<DialogLinesEditorProps> = ({
   const [sylTimeDraft, setSylTimeDraft] = useState('');
   const [editingCounts, setEditingCounts] = useState(false);
   const [editingTimes, setEditingTimes] = useState(false);
+  const [presetPickerOpen, setPresetPickerOpen] = useState(false);
+  const [presetScopeFilter, setPresetScopeFilter] = useState<'all' | 'cue' | 'canvas'>('all');
+  const [presetSearch, setPresetSearch] = useState('');
+  const [sceneTargetMode, setSceneTargetMode] = useState<'body' | 'cue'>('body');
+
+  const textCueEffectGroups = groupCueEffectPresets().filter(
+    (g) => g.subgroup !== 'SVG Vector'
+  );
+  const allCueEffectGroups = groupCueEffectPresets();
+  const sceneTargetSelector =
+    sceneTargetMode === 'cue' && selectedCue ? selectedCue.selector : 'body';
+  const sceneTargetStyle = doc.styles[sceneTargetSelector] ?? doc.styles.body;
+  const activeSceneEffect: SceneEffectId = sceneTargetStyle?.sceneEffect ?? 'none';
+  const activeSceneIntensity = sceneTargetStyle?.sceneIntensity ?? 1;
+  const activeSceneSpeed = sceneTargetStyle?.sceneSpeed ?? 1;
+  const selectedCueStyle = selectedCue
+    ? doc.styles[selectedCue.selector] ?? doc.styles.body
+    : null;
+  const nonNoneCanvasPresets = CANVAS_SCENE_PRESETS.filter((p) => p.id !== 'none');
+  const normalizedPresetQuery = presetSearch.trim().toLowerCase();
+  const matchesPresetQuery = (item: {
+    id: string;
+    subgroup: string;
+    summary: string;
+  }) => {
+    if (!normalizedPresetQuery) return true;
+    return (
+      item.id.toLowerCase().includes(normalizedPresetQuery) ||
+      item.subgroup.toLowerCase().includes(normalizedPresetQuery) ||
+      item.summary.toLowerCase().includes(normalizedPresetQuery)
+    );
+  };
+  const filteredCueGroups =
+    presetScopeFilter === 'canvas'
+      ? []
+      : allCueEffectGroups
+          .map((g) => ({
+            subgroup: g.subgroup,
+            items: g.items.filter(matchesPresetQuery),
+          }))
+          .filter((g) => g.items.length > 0);
+  const filteredCanvasPresets =
+    presetScopeFilter === 'cue'
+      ? []
+      : CANVAS_SCENE_PRESETS.filter(matchesPresetQuery);
+  const totalFilteredPresets =
+    filteredCueGroups.reduce((acc, g) => acc + g.items.length, 0) +
+    filteredCanvasPresets.length;
 
   const canonicalCounts = selectedCue
     ? formatSyllableCounts(selectedCue.syllables)
@@ -309,6 +366,341 @@ export const DialogLinesEditor: React.FC<DialogLinesEditorProps> = ({
 
       {tab === 'lines' ? (
         <div className="flex flex-1 flex-col divide-y divide-[#D1CBC0] overflow-hidden">
+          {/* Canvas-Wide Scene Effect Strip */}
+          <div
+            data-keep-selection="true"
+            className="space-y-2 bg-[#FFFFFF] px-4 py-2.5"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-[#57534E] whitespace-nowrap">
+                  Scene Effect
+                </span>
+                <select
+                  value={activeSceneEffect}
+                  onChange={(e) =>
+                    onUpdateStyleRule(sceneTargetSelector, {
+                      sceneEffect: e.target.value as SceneEffectId,
+                    })
+                  }
+                  aria-label="Canvas-wide scene effect"
+                  className="border border-[#D1CBC0] bg-[#F4F2ED] px-2 py-1 font-mono text-xs text-[#141413] focus:border-[#1D4ED8] focus:outline-none"
+                >
+                  <optgroup label="Canvas-Wide Effects · Atmospheric & Overlay">
+                    {CANVAS_SCENE_PRESETS.map((preset) => (
+                      <option key={preset.id} value={preset.id}>
+                        {preset.id}
+                      </option>
+                    ))}
+                  </optgroup>
+                </select>
+                {selectedCue && (
+                  <div className="flex items-center border border-[#D1CBC0] bg-[#F4F2ED]">
+                    <button
+                      type="button"
+                      onClick={() => setSceneTargetMode('body')}
+                      className={`px-2 py-1 text-[10px] font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                        sceneTargetMode === 'body'
+                          ? 'bg-[#141413] text-[#F4F2ED]'
+                          : 'text-[#57534E] hover:text-[#141413]'
+                      }`}
+                    >
+                      Canvas (body)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSceneTargetMode('cue')}
+                      className={`px-2 py-1 font-mono text-[10px] font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                        sceneTargetMode === 'cue'
+                          ? 'bg-[#141413] text-[#F4F2ED]'
+                          : 'text-[#57534E] hover:text-[#141413]'
+                      }`}
+                    >
+                      {selectedCue.selector}
+                    </button>
+                  </div>
+                )}
+                <span className="text-[11px] text-[#57534E] whitespace-nowrap">
+                  WebGL2 preview only
+                </span>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setPresetPickerOpen((v) => !v)}
+                aria-expanded={presetPickerOpen}
+                className={`flex items-center gap-1.5 border px-2.5 py-1 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                  presetPickerOpen
+                    ? 'border-[#141413] bg-[#141413] text-[#F4F2ED]'
+                    : 'border-[#D1CBC0] bg-[#F4F2ED] text-[#141413] hover:border-[#141413]'
+                }`}
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                <span>Browse Presets</span>
+                <span className="font-mono text-[10px] tabular-nums opacity-75">
+                  ({CUE_EFFECT_PRESETS.length + nonNoneCanvasPresets.length})
+                </span>
+              </button>
+            </div>
+
+            {activeSceneEffect !== 'none' && (
+              <div className="grid grid-cols-2 gap-3 pt-1">
+                <label className="space-y-0.5">
+                  <div className="flex items-center justify-between text-[11px] text-[#57534E]">
+                    <span>Intensity</span>
+                    <span className="font-mono tabular-nums text-[#141413]">
+                      {activeSceneIntensity.toFixed(2)}
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={3}
+                    step={0.05}
+                    value={activeSceneIntensity}
+                    onChange={(e) =>
+                      onUpdateStyleRule(sceneTargetSelector, {
+                        sceneIntensity: parseFloat(e.target.value),
+                      })
+                    }
+                    className="w-full accent-[#141413]"
+                  />
+                </label>
+                <label className="space-y-0.5">
+                  <div className="flex items-center justify-between text-[11px] text-[#57534E]">
+                    <span>Speed</span>
+                    <span className="font-mono tabular-nums text-[#141413]">
+                      {activeSceneSpeed.toFixed(1)}×
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0.1}
+                    max={4}
+                    step={0.1}
+                    value={activeSceneSpeed}
+                    onChange={(e) =>
+                      onUpdateStyleRule(sceneTargetSelector, {
+                        sceneSpeed: parseFloat(e.target.value),
+                      })
+                    }
+                    className="w-full accent-[#141413]"
+                  />
+                </label>
+              </div>
+            )}
+          </div>
+
+          {/* Collapsible Searchable Grouped Preset Picker */}
+          {presetPickerOpen && (
+            <div
+              data-keep-selection="true"
+              className="flex max-h-[290px] flex-col bg-[#F4F2ED]"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#D1CBC0] bg-[#EAE6DF] px-4 py-2">
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setPresetScopeFilter('all')}
+                    className={`px-2 py-1 text-[11px] font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                      presetScopeFilter === 'all'
+                        ? 'bg-[#141413] text-[#F4F2ED]'
+                        : 'text-[#57534E] hover:text-[#141413]'
+                    }`}
+                  >
+                    All ({CUE_EFFECT_PRESETS.length + nonNoneCanvasPresets.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPresetScopeFilter('cue')}
+                    className={`px-2 py-1 text-[11px] font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                      presetScopeFilter === 'cue'
+                        ? 'bg-[#141413] text-[#F4F2ED]'
+                        : 'text-[#57534E] hover:text-[#141413]'
+                    }`}
+                  >
+                    Cue Effects ({CUE_EFFECT_PRESETS.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPresetScopeFilter('canvas')}
+                    className={`px-2 py-1 text-[11px] font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                      presetScopeFilter === 'canvas'
+                        ? 'bg-[#141413] text-[#F4F2ED]'
+                        : 'text-[#57534E] hover:text-[#141413]'
+                    }`}
+                  >
+                    Canvas-Wide ({nonNoneCanvasPresets.length})
+                  </button>
+                </div>
+
+                <div className="flex min-w-[160px] flex-1 items-center gap-1.5 border border-[#D1CBC0] bg-[#FFFFFF] px-2 py-1 sm:max-w-[210px]">
+                  <Search className="h-3.5 w-3.5 shrink-0 text-[#57534E]" />
+                  <input
+                    type="text"
+                    value={presetSearch}
+                    onChange={(e) => setPresetSearch(e.target.value)}
+                    placeholder="Filter presets…"
+                    aria-label="Filter effect presets"
+                    className="w-full bg-transparent text-xs text-[#141413] placeholder:text-[#57534E] focus:outline-none"
+                  />
+                  {presetSearch && (
+                    <button
+                      type="button"
+                      onClick={() => setPresetSearch('')}
+                      aria-label="Clear preset search"
+                      className="text-[#57534E] hover:text-[#141413]"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex-1 overflow-y-auto divide-y divide-[#D1CBC0]">
+                {totalFilteredPresets === 0 ? (
+                  <div className="flex flex-col items-center justify-center gap-2 px-4 py-6 text-center">
+                    <p className="text-xs text-[#57534E]">
+                      No presets match &ldquo;{presetSearch}&rdquo;.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setPresetSearch('')}
+                      className="border border-[#D1CBC0] bg-[#FFFFFF] px-2.5 py-1 text-xs font-medium text-[#141413] hover:border-[#141413]"
+                    >
+                      Clear Search
+                    </button>
+                  </div>
+                ) : (
+                  <>
+                    {filteredCueGroups.map((group) => (
+                      <div key={group.subgroup} className="bg-[#FFFFFF]">
+                        <div className="flex items-center justify-between border-b border-[#E9E5DC] bg-[#F4F2ED] px-4 py-1 text-[10px] font-semibold uppercase tracking-wider text-[#57534E]">
+                          <span>Cue Effects · {group.subgroup}</span>
+                          <span className="font-mono tabular-nums">
+                            {group.items.length}
+                          </span>
+                        </div>
+                        <div className="divide-y divide-[#E9E5DC]">
+                          {group.items.map((preset) => {
+                            const targetSel =
+                              group.subgroup === 'SVG Vector' && selectedSvgCue
+                                ? selectedSvgCue.selector
+                                : selectedCue?.selector ??
+                                  selectedSvgCue?.selector ??
+                                  'body';
+                            const isActive =
+                              doc.styles[targetSel]?.effect === preset.id;
+                            return (
+                              <button
+                                key={preset.id}
+                                type="button"
+                                onClick={() =>
+                                  onUpdateStyleRule(targetSel, {
+                                    effect: preset.id as EffectId,
+                                  })
+                                }
+                                className={`flex w-full items-center justify-between gap-3 px-4 py-1.5 text-left transition-colors ${
+                                  isActive
+                                    ? 'bg-[#141413] text-[#F4F2ED]'
+                                    : 'bg-[#FFFFFF] text-[#141413] hover:bg-[#F4F2ED]'
+                                }`}
+                              >
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex items-center gap-2">
+                                    <span className="font-mono text-xs font-semibold">
+                                      {preset.id}
+                                    </span>
+                                    <span
+                                      className={`truncate text-[11px] ${
+                                        isActive
+                                          ? 'text-[#D1CBC0]'
+                                          : 'text-[#57534E]'
+                                      }`}
+                                    >
+                                      {preset.summary}
+                                    </span>
+                                  </div>
+                                </div>
+                                <span
+                                  className={`shrink-0 font-mono text-[10px] ${
+                                    isActive
+                                      ? 'text-[#EAB308]'
+                                      : 'text-[#57534E]'
+                                  }`}
+                                >
+                                  {isActive ? 'Active' : targetSel}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    ))}
+
+                    {filteredCanvasPresets.length > 0 && (
+                      <div className="bg-[#FFFFFF]">
+                        <div className="flex items-center justify-between border-b border-[#E9E5DC] bg-[#F4F2ED] px-4 py-1 text-[10px] font-semibold uppercase tracking-wider text-[#57534E]">
+                          <span>Canvas-Wide Effects · Atmospheric &amp; Overlay</span>
+                          <span className="font-mono tabular-nums">
+                            {filteredCanvasPresets.length}
+                          </span>
+                        </div>
+                        <div className="divide-y divide-[#E9E5DC]">
+                          {filteredCanvasPresets.map((preset) => {
+                            const isActive = activeSceneEffect === preset.id;
+                            return (
+                              <button
+                                key={preset.id}
+                                type="button"
+                                onClick={() =>
+                                  onUpdateStyleRule(sceneTargetSelector, {
+                                    sceneEffect: preset.id as SceneEffectId,
+                                  })
+                                }
+                                className={`flex w-full items-center justify-between gap-3 px-4 py-1.5 text-left transition-colors ${
+                                  isActive
+                                    ? 'bg-[#141413] text-[#F4F2ED]'
+                                    : 'bg-[#FFFFFF] text-[#141413] hover:bg-[#F4F2ED]'
+                                }`}
+                              >
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex items-center gap-2">
+                                    <span className="font-mono text-xs font-semibold">
+                                      {preset.id}
+                                    </span>
+                                    <span
+                                      className={`truncate text-[11px] ${
+                                        isActive
+                                          ? 'text-[#D1CBC0]'
+                                          : 'text-[#57534E]'
+                                      }`}
+                                    >
+                                      {preset.summary}
+                                    </span>
+                                  </div>
+                                </div>
+                                <span
+                                  className={`shrink-0 font-mono text-[10px] ${
+                                    isActive
+                                      ? 'text-[#EAB308]'
+                                      : 'text-[#57534E]'
+                                  }`}
+                                >
+                                  {isActive ? 'Active' : sceneTargetSelector}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+            </div>
+          )}
+
           {/* Active Cue Quick Inspector */}
           {selectedCue ? (
             <div
@@ -388,6 +780,36 @@ export const DialogLinesEditor: React.FC<DialogLinesEditorProps> = ({
                     <Trash2 className="h-3.5 w-3.5" />
                   </button>
                 </div>
+              </div>
+
+              {/* Grouped Cue Effect Selector */}
+              <div className="flex items-center gap-2">
+                <span className="shrink-0 text-[11px] font-medium text-[#57534E]">
+                  Cue Effect
+                </span>
+                <select
+                  value={selectedCueStyle?.effect ?? 'wipe-glow'}
+                  onChange={(e) =>
+                    onUpdateStyleRule(selectedCue.selector, {
+                      effect: e.target.value as EffectId,
+                    })
+                  }
+                  aria-label="Cue effect preset"
+                  className="min-w-0 flex-1 border border-[#D1CBC0] bg-[#FFFFFF] px-2 py-1 font-mono text-xs text-[#141413] focus:border-[#1D4ED8] focus:outline-none"
+                >
+                  {textCueEffectGroups.map((group) => (
+                    <optgroup key={group.subgroup} label={group.subgroup}>
+                      {group.items.map((preset) => (
+                        <option key={preset.id} value={preset.id}>
+                          {preset.id}
+                        </option>
+                      ))}
+                    </optgroup>
+                  ))}
+                </select>
+                <span className="shrink-0 font-mono text-[10px] text-[#57534E]">
+                  {selectedCue.selector}
+                </span>
               </div>
 
               {/* Timestamp & Hotkey Adjustment Row */}

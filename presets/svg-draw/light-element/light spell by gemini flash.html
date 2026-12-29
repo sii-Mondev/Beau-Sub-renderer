@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body {
+    width: 100vw;
+    height: 100vh;
+    background: transparent; /* Transparent Full HD video overlay */
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+  }
+
+  svg.spell-overlay {
+    width: 100%;
+    height: 100%;
+    max-width: 1920px;
+    max-height: 1080px;
+    display: block;
+  }
+
+  /* Base ink: starts as dark black ink, transforms into glowing light at 3.85s */
+  .ink {
+    fill: none;
+    stroke: #111115;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    animation-fill-mode: forwards;
+  }
+
+  /* --- SEQUENTIAL HAND-DRAWING & INK-TO-LIGHT TIMELINE --- */
+
+  /* Phase 1 (0.1s - 0.9s): Central Light Sigil (4-point star + core) */
+  .step-1-sigil {
+    stroke-width: 4;
+    stroke-dasharray: 420;
+    stroke-dashoffset: 420;
+    animation:
+      drawStroke 0.9s cubic-bezier(0.35, 0, 0.25, 1) 0.1s forwards,
+      inkToLight 0.55s ease-out 3.85s forwards;
+  }
+  .step-1-core {
+    stroke-width: 3;
+    stroke-dasharray: 120;
+    stroke-dashoffset: 120;
+    animation:
+      drawStroke 0.5s ease-out 0.7s forwards,
+      inkToLight 0.55s ease-out 3.85s forwards;
+  }
+
+  /* Phase 2 (1.0s - 2.3s): 3-Axis Spell Direction & Tri-Radial Rays */
+  .step-2-direction {
+    stroke-width: 3.5;
+    stroke-dasharray: 500;
+    stroke-dashoffset: 500;
+    animation:
+      drawStroke 1.1s cubic-bezier(0.4, 0, 0.2, 1) 1.0s forwards,
+      inkToLight 0.55s ease-out 3.85s forwards;
+  }
+  .step-2-nodes {
+    stroke-width: 3;
+    stroke-dasharray: 260;
+    stroke-dashoffset: 260;
+    animation:
+      drawStroke 0.8s ease-out 1.7s forwards,
+      inkToLight 0.55s ease-out 3.85s forwards;
+  }
+
+  /* Phase 3 (2.4s - 3.8s): Outer Containment Circles (Closes & triggers activation) */
+  .step-3-ring-inner {
+    stroke-width: 3;
+    stroke-dasharray: 1950;
+    stroke-dashoffset: 1950;
+    animation:
+      drawStroke 1.2s cubic-bezier(0.25, 0.1, 0.25, 1) 2.4s forwards,
+      inkToLight 0.55s ease-out 3.85s forwards;
+  }
+  .step-3-ring-outer {
+    stroke-width: 4.5;
+    stroke-dasharray: 2100;
+    stroke-dashoffset: 2100;
+    animation:
+      drawStroke 1.3s cubic-bezier(0.25, 0.1, 0.25, 1) 2.6s forwards,
+      inkToLight 0.55s ease-out 3.85s forwards;
+  }
+
+  /* Phase 4 (3.85s+): Spell Ignition Glow & Ambient Rotation */
+  .spell-ignition {
+    transform-origin: 0px 0px;
+    animation: igniteGlow 0.7s ease-out 3.85s forwards;
+  }
+  .ambient-spin {
+    transform-origin: 0px 0px;
+    animation: slowSpin 36s linear 3.95s infinite;
+  }
+
+  @keyframes drawStroke {
+    to { stroke-dashoffset: 0; }
+  }
+
+  /* Transitions stroke color from black ink (#111115) to luminous white-gold */
+  @keyframes inkToLight {
+    0% {
+      stroke: #111115;
+    }
+    45% {
+      stroke: #ffffff;
+    }
+    100% {
+      stroke: #fff9e6;
+    }
+  }
+
+  /* Adds the radiant light bloom & subtle expansion burst once the outer ring closes */
+  @keyframes igniteGlow {
+    0% {
+      transform: scale(1);
+      filter: drop-shadow(0 0 0 rgba(255, 223, 102, 0));
+    }
+    45% {
+      transform: scale(1.035);
+      filter: drop-shadow(0 0 14px rgba(255, 250, 220, 1))
+              drop-shadow(0 0 32px rgba(255, 200, 60, 0.95));
+    }
+    100% {
+      transform: scale(1);
+      filter: drop-shadow(0 0 8px rgba(255, 230, 130, 0.9))
+              drop-shadow(0 0 22px rgba(255, 185, 40, 0.65));
+    }
+  }
+
+  @keyframes slowSpin {
+    from { transform: rotate(0deg); }
+    to   { transform: rotate(360deg); }
+  }
+</style>
+</head>
+<body>
+
+  <!-- ViewBox (-960, -540) puts (0, 0) at the exact center of the 1920x1080 viewport -->
+  <svg class="spell-overlay" viewBox="-960 -540 1920 1080" preserveAspectRatio="xMidYMid meet" xmlns="http://w3.org">
+    <defs>
+      <!-- Half of 1 radial axis (0° to 60°), mirrored to create symmetrical 120° rays -->
+      <g id="light-half-axis">
+        <!-- Main directional vector spear pointing outward -->
+        <path class="ink step-2-direction" d="M 0 -75 L 0 -290 M 0 -290 L 22 -245 L 0 -225" />
+        <!-- Curved prism arc & secondary refraction beam -->
+        <path class="ink step-2-direction" d="M 38 -65 Q 95 -140 155 -90" />
+        <!-- Outer lens circle & rune ticks on the 120° axis -->
+        <circle class="ink step-2-nodes" cx="0" cy="-185" r="22" />
+        <path class="ink step-2-nodes" d="M 42 -210 L 62 -230 M 65 -195 L 82 -208" />
+      </g>
+
+      <!-- Full symmetrical 120° axis unit -->
+      <g id="light-full-axis">
+        <use href="#light-half-axis" />
+        <use href="#light-half-axis" transform="scale(-1, 1)" />
+      </g>
+    </defs>
+
+    <!-- Master Spell Group centered at (0, 0) -->
+    <g class="spell-ignition">
+      <g class="ambient-spin">
+
+        <!-- STEP 1: Central Light Element Sigil (4-Point Star Keystone) -->
+        <path class="ink step-1-sigil"
+              d="M 0 -75 Q 12 -12 75 0 Q 12 12 0 75 Q -12 12 -75 0 Q -12 -12 0 -75 Z" />
+        <circle class="ink step-1-core" cx="0" cy="0" r="16" />
+
+        <!-- STEP 2: 3 Radial Axis Mirrors (0°, 120°, 240°) -->
+        <use href="#light-full-axis" transform="rotate(0)" />
+        <use href="#light-full-axis" transform="rotate(120)" />
+        <use href="#light-full-axis" transform="rotate(240)" />
+
+        <!-- STEP 3: Outer Containment Circles (Rotated -90deg so drawing starts at top) -->
+        <circle class="ink step-3-ring-inner" cx="0" cy="0" r="305" transform="rotate(-90)" />
+        <circle class="ink step-3-ring-outer" cx="0" cy="0" r="325" transform="rotate(-90)" />
+
+      </g>
+    </g>
+  </svg>
+
+</body>
+</html>

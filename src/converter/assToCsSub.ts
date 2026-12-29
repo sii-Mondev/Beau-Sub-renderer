@@ -1,18 +1,22 @@
 import {
   DEFAULT_BODY_STYLE,
   formatTimestampMs,
+  formatWordFormats,
+  getWordCharRanges,
   isValidSvgPathData,
   parseCsSubSource,
 } from '../parser/csSubParser';
 import type {
   CssSubDocument,
   CueAnimationRef,
+  CueWordFormat,
   KaraokeSyllable,
   KeyframeStop,
   StyleRule,
   SubtitleCue,
   SvgCue,
   VerticalAlign,
+  WordFormatFlags,
 } from '../types/subtitle';
 import { compileAssCueToCss } from './assCueCssCompiler';
 import {
@@ -642,10 +646,6 @@ const UNSUPPORTED_OVERRIDE_NAMES: Record<string, string> = {
   xshad: '\\xshad',
   yshad: '\\yshad',
   pbo: '\\pbo',
-  b: '\\b',
-  i: '\\i',
-  u: '\\u',
-  s: '\\s',
 };
 
 interface OverrideTagToken {
@@ -1084,6 +1084,7 @@ export function convertAssToCsSub(
     className: string;
     text?: string;
     syllables?: KaraokeSyllable[];
+    wordFormats?: CueWordFormat[];
     layer?: number;
   }
   const bodyItems: BodyItem[] = [];
@@ -1450,6 +1451,8 @@ export function convertAssToCsSub(
         let activeKaraokeDurMs: number | null = null;
         const karaokeSegs: ParsedKaraokeSeg[] = [];
         const plainParts: string[] = [];
+        const formatSpans: Array<{ charCount: number; flags: WordFormatFlags }> = [];
+        let activeFormat: WordFormatFlags = {};
         let sawLineBreak = false;
 
         const blockRe = /\{([^}]*)\}/g;
@@ -1471,6 +1474,10 @@ export function convertAssToCsSub(
             })
             .replace(/\\h/g, ' ');
           plainParts.push(normalized);
+          formatSpans.push({
+            charCount: Array.from(normalized).length,
+            flags: { ...activeFormat },
+          });
           if (activeKaraokeDurMs !== null) {
             karaokeSegs.push({ text: normalized, durationMs: activeKaraokeDurMs });
             activeKaraokeDurMs = null;
@@ -1651,6 +1658,37 @@ export function convertAssToCsSub(
               overrideState.hasVisualOverride = true;
               continue;
             }
+            if (nameLower === 'b') {
+              const num = tok.arg === '' ? 0 : parseInt(tok.arg, 10);
+              const isBold =
+                Number.isFinite(num) && (num === 1 || num >= 500);
+              activeFormat = { ...activeFormat, bold: isBold || undefined };
+              continue;
+            }
+            if (nameLower === 'i') {
+              const num = tok.arg === '' ? 0 : parseInt(tok.arg, 10);
+              activeFormat = {
+                ...activeFormat,
+                italic: (Number.isFinite(num) && num !== 0) || undefined,
+              };
+              continue;
+            }
+            if (nameLower === 'u') {
+              const num = tok.arg === '' ? 0 : parseInt(tok.arg, 10);
+              activeFormat = {
+                ...activeFormat,
+                underline: (Number.isFinite(num) && num !== 0) || undefined,
+              };
+              continue;
+            }
+            if (nameLower === 's') {
+              const num = tok.arg === '' ? 0 : parseInt(tok.arg, 10);
+              activeFormat = {
+                ...activeFormat,
+                strikethrough: (Number.isFinite(num) && num !== 0) || undefined,
+              };
+              continue;
+            }
             if (nameLower === 'r') {
               overrideState.fontSize = undefined;
               overrideState.fontName = undefined;
@@ -1666,6 +1704,7 @@ export function convertAssToCsSub(
               overrideState.shadowOffset = undefined;
               overrideState.frz = undefined;
               overrideState.isAtFont = undefined;
+              activeFormat = {};
               continue;
             }
 
@@ -1854,7 +1893,8 @@ export function convertAssToCsSub(
         }
 
         // Branch 2: Standard / Karaoke dialogue cue
-        const plainText = plainParts.join('').trim();
+        const rawJoined = plainParts.join('');
+        const plainText = rawJoined.trim();
         if (!plainText) {
           diffRows.push({
             lineNumber: lineNum,
@@ -1865,6 +1905,51 @@ export function convertAssToCsSub(
             notes: ['Empty dialogue text skipped'],
           });
           continue;
+        }
+
+        // Map per-character inline \b/\i/\u/\s flags onto 1-based word tokens
+        const leadingTrimCount = Array.from(rawJoined.slice(0, rawJoined.indexOf(plainText))).length;
+        const charFormats: WordFormatFlags[] = [];
+        for (const span of formatSpans) {
+          for (let c = 0; c < span.charCount; c++) {
+            charFormats.push(span.flags);
+          }
+        }
+        const wordRanges = getWordCharRanges(plainText);
+        const wordFormatMap = new Map<number, CueWordFormat>();
+        for (const wr of wordRanges) {
+          const entry: CueWordFormat = { wordIndex: wr.wordIndex };
+          let hasAny = false;
+          for (let ci = wr.startChar; ci < wr.endChar; ci++) {
+            const cf = charFormats[leadingTrimCount + ci];
+            if (!cf) continue;
+            if (cf.bold) {
+              entry.bold = true;
+              hasAny = true;
+            }
+            if (cf.italic) {
+              entry.italic = true;
+              hasAny = true;
+            }
+            if (cf.underline) {
+              entry.underline = true;
+              hasAny = true;
+            }
+            if (cf.strikethrough) {
+              entry.strikethrough = true;
+              hasAny = true;
+            }
+          }
+          if (hasAny) {
+            wordFormatMap.set(wr.wordIndex, entry);
+          }
+        }
+        const wordFormats: CueWordFormat[] | undefined =
+          wordFormatMap.size > 0
+            ? Array.from(wordFormatMap.values()).sort((a, b) => a.wordIndex - b.wordIndex)
+            : undefined;
+        if (wordFormats) {
+          notes.push(`Format: ${formatWordFormats(wordFormats)}`);
         }
 
         const effectiveIsAtFont = overrideState.isAtFont ?? baseStyle.isAtFont ?? false;
@@ -2047,6 +2132,7 @@ export function convertAssToCsSub(
           className: emittedCueClass,
           text: plainText,
           syllables,
+          wordFormats,
         });
 
         const durSec = Math.max(0.1, (safeEndMs - startMs) / 1000).toFixed(3);
@@ -2063,6 +2149,9 @@ export function convertAssToCsSub(
               .map((s) => Math.max(0.02, (s.relEndMs - s.relStartMs) / 1000).toFixed(2))
               .join(' ')}`
           );
+        }
+        if (wordFormats && wordFormats.length > 0) {
+          snippetLines.push(`  format = ${formatWordFormats(wordFormats)}`);
         }
         snippetLines.push('</span>');
         if (scopedRule) {
@@ -2146,6 +2235,9 @@ export function convertAssToCsSub(
             .map((s) => Math.max(0.02, (s.relEndMs - s.relStartMs) / 1000).toFixed(2))
             .join(' ')}`
         );
+      }
+      if (item.wordFormats && item.wordFormats.length > 0) {
+        outLines.push(`    format = ${formatWordFormats(item.wordFormats)}`);
       }
       outLines.push('  </span>', '');
     } else {

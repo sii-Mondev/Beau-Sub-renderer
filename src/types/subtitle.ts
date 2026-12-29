@@ -1,11 +1,73 @@
 export type EffectId =
+  // Built-In (10)
   | 'wipe-glow'
   | 'kinetic-wave'
   | 'elastic-pop'
   | 'chromatic-split'
   | 'bauhaus-slide'
+  | 'tilt-crawl'
+  | 'flip-3d'
+  | 'carousel-3d'
   | 'svg-rotate'
-  | 'svg-swing';
+  | 'svg-swing'
+  // Burn-In (8)
+  | 'fade'
+  | 'font-size-change'
+  | 'font-kerning'
+  | 'scroll-up'
+  | 'scroll-down'
+  | 'rotate-in'
+  | 'tilt-bounce'
+  | 'font-size-bounce-in'
+  // Motion & Entrance (9)
+  | 'fade-in'
+  | 'fade-out'
+  | 'fade-in-out'
+  | 'slide-in-left'
+  | 'slide-in-right'
+  | 'bounce-in'
+  | 'slow-zoom-in'
+  | 'slow-zoom-out'
+  | 'tv-close'
+  // Word & Karaoke (14)
+  | 'typewriter'
+  | 'typewriter-highlight'
+  | 'word-by-word'
+  | 'karaoke'
+  | 'fancy-karaoke'
+  | 'smooth-fill'
+  | 'word-pop'
+  | 'single-word-pop'
+  | 'highlight-box'
+  | 'bold-captions'
+  | 'blur-in-words'
+  | 'scramble-reveal'
+  | 'word-spacing'
+  | 'audio-text-pulse'
+  // Stylized & Glitch (5)
+  | 'rainbow-pulse'
+  | 'wave'
+  | 'wave-blue'
+  | 'glitch'
+  | 'neon-burst'
+  // 3D & Cinematic (6)
+  | 'rolling-captions'
+  | 'word-flip-3d'
+  | 'cinematic-title'
+  | 'lower-third'
+  | 'star-wars-scroll'
+  | 'end-credits-scroll';
+
+export type SceneEffectId =
+  | 'none'
+  | 'snow'
+  | 'rain'
+  | 'starfield'
+  | 'fireflies'
+  | 'confetti'
+  | 'hearts'
+  | 'matrix'
+  | 'old-movie';
 
 export type SvgShapeType = 'none' | 'rect' | 'circle' | 'ellipse' | 'polygon' | 'path';
 
@@ -45,6 +107,25 @@ export interface CueAnimationRef {
   playState?: AnimationPlayState;
 }
 
+export interface Transform3DState {
+  perspectivePx?: number;
+  rotateXDeg?: number;
+  rotateYDeg?: number;
+  rotateZDeg?: number;
+  translateXPx?: number;
+  translateYPx?: number;
+  translateZPx?: number;
+  scaleX?: number;
+  scaleY?: number;
+}
+
+export interface Preview3DParams {
+  perspectivePx: number;
+  rotateXDeg: number;
+  rotateYDeg: number;
+  rotateZDeg: number;
+}
+
 export interface KeyframeStop {
   /** Keyframe stop position in percent (0..100) */
   offsetPct: number;
@@ -56,6 +137,8 @@ export interface KeyframeStop {
   opacity?: number;
   /** Optional blur radius in pixels (CSS filter: blur(Npx)) */
   blurPx?: number;
+  /** Optional CSS 3D transform state parsed from transform: ... */
+  transform3d?: Transform3DState;
 }
 
 export type BundledFontFamily =
@@ -104,6 +187,10 @@ export interface StyleRule {
   effect: EffectId;
   effectIntensity: number;
   effectSpeed: number;
+  /** Optional canvas-wide ambient WebGL2 scene overlay effect */
+  sceneEffect?: SceneEffectId;
+  sceneIntensity?: number;
+  sceneSpeed?: number;
   align: 'center' | 'left' | 'right';
   bottomMargin: number;
   /** Render depth mirroring CSS z-index (text cues default 1, <svg> cues default 2) */
@@ -131,6 +218,10 @@ export interface StyleRule {
   opacity?: number;
   /** Static blur radius fallback in px */
   filterBlurPx?: number;
+  /** Optional static CSS 3D transform state */
+  transform3d?: Transform3DState;
+  /** Normalized CSS transform-origin [ox, oy] within cue box (default [0.5, 0.5]) */
+  transformOrigin?: [number, number];
   /** CSS-driven SVG construction properties */
   svgShape?: SvgShapeType;
   svgViewBox?: string;
@@ -164,6 +255,18 @@ export interface KaraokeSyllable {
   ruby?: string;
 }
 
+export interface WordFormatFlags {
+  bold?: boolean;
+  italic?: boolean;
+  underline?: boolean;
+  strikethrough?: boolean;
+}
+
+export interface CueWordFormat extends WordFormatFlags {
+  /** 1-based word index within the cue's whitespace-delimited words */
+  wordIndex: number;
+}
+
 export interface SubtitleCue {
   id: string;
   startMs: number;
@@ -173,6 +276,8 @@ export interface SubtitleCue {
   syllables: KaraokeSyllable[];
   /** Explicit per-cue writing-mode (set by case-insensitive Vertical class token) */
   writingMode?: WritingMode;
+  /** Optional per-word b/i/u/s formatting parsed from `format = 2:i 4:bu` */
+  wordFormats?: CueWordFormat[];
 }
 
 export interface SvgCue {
@@ -203,6 +308,7 @@ export interface ShaderUniformParams {
   outlineSoftness: number;
   chromaOffset: number;
   waveAmp: number;
+  preview3d?: Preview3DParams;
 }
 
 export type AudioSourceMode = 'off' | 'synth' | 'file' | 'mic' | 'video';

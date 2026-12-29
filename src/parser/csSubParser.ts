@@ -2,6 +2,17 @@ import {
   isSafeFontSrcUrl,
   normalizeFontFamilyKey,
 } from '../engine/dynamicFontLoader';
+import {
+  CUE_EFFECT_IDS,
+  SCENE_EFFECT_IDS,
+} from '../engine/effectPresets';
+import {
+  hasActive3DTransform,
+  interpolateTransform3D,
+  mergeTransform3D,
+  parseCssTransform3D,
+  parseCssTransformOrigin,
+} from '../engine/transform3d';
 import type {
   AnimationFillMode,
   AnimationPlayState,
@@ -9,18 +20,47 @@ import type {
   BundledFontFamily,
   CssSubDocument,
   CueAnimationRef,
+  CueWordFormat,
   EffectId,
   FontFaceRule,
   KaraokeSyllable,
   KeyframeStop,
   ParseDiagnostic,
+  SceneEffectId,
   StyleRule,
   SubtitleCue,
   SvgCue,
   SvgShapeType,
+  Transform3DState,
   VerticalAlign,
+  WordFormatFlags,
   WritingMode,
 } from '../types/subtitle';
+
+function formatTransform3DCss(t: Transform3DState): string {
+  const parts: string[] = [];
+  if (t.perspectivePx !== undefined && t.perspectivePx > 0) {
+    parts.push(`perspective(${Number(t.perspectivePx.toFixed(1))}px)`);
+  }
+  if (t.translateXPx || t.translateYPx || t.translateZPx) {
+    const tx = Number((t.translateXPx ?? 0).toFixed(1));
+    const ty = Number((t.translateYPx ?? 0).toFixed(1));
+    const tz = Number((t.translateZPx ?? 0).toFixed(1));
+    parts.push(`translate3d(${tx}px, ${ty}px, ${tz}px)`);
+  }
+  if (t.rotateXDeg) parts.push(`rotateX(${Number(t.rotateXDeg.toFixed(2))}deg)`);
+  if (t.rotateYDeg) parts.push(`rotateY(${Number(t.rotateYDeg.toFixed(2))}deg)`);
+  if (t.rotateZDeg) parts.push(`rotateZ(${Number(t.rotateZDeg.toFixed(2))}deg)`);
+  if (
+    (t.scaleX !== undefined && Math.abs(t.scaleX - 1) > 1e-4) ||
+    (t.scaleY !== undefined && Math.abs(t.scaleY - 1) > 1e-4)
+  ) {
+    parts.push(
+      `scale(${Number((t.scaleX ?? 1).toFixed(3))}, ${Number((t.scaleY ?? 1).toFixed(3))})`
+    );
+  }
+  return parts.length > 0 ? parts.join(' ') : 'none';
+}
 
 export const DEFAULT_BODY_STYLE: StyleRule = {
   selector: 'body',
@@ -572,15 +612,7 @@ const VALID_FONTS = new Set<BundledFontFamily>([
   'JetBrainsMono-Bold',
 ]);
 
-const VALID_EFFECTS = new Set<EffectId>([
-  'wipe-glow',
-  'kinetic-wave',
-  'elastic-pop',
-  'chromatic-split',
-  'bauhaus-slide',
-  'svg-rotate',
-  'svg-swing',
-]);
+const VALID_EFFECTS = CUE_EFFECT_IDS;
 
 const VALID_SVG_SHAPES = new Set<SvgShapeType>([
   'none',
@@ -1016,6 +1048,9 @@ function parseKeyframesBody(
         } else if (p.key === 'filter') {
           const blurPx = parseCssBlurPx(p.val);
           if (blurPx !== null) stop.blurPx = blurPx;
+        } else if (p.key === 'transform') {
+          const t3d = parseCssTransform3D(p.val);
+          if (t3d !== null) stop.transform3d = t3d;
         }
       }
       stopsByOffset.set(pct, stop);
@@ -1264,9 +1299,164 @@ function boundedLevenshtein(a: string, b: string, maxDist: number): number {
   return prev[b.length];
 }
 
+export interface WordCharRange {
+  /** 1-based word index within the cue's whitespace-delimited words */
+  wordIndex: number;
+  /** Inclusive codepoint index in Array.from(text) */
+  startChar: number;
+  /** Exclusive codepoint index in Array.from(text) */
+  endChar: number;
+  text: string;
+}
+
+/**
+ * Splits cue text into whitespace-delimited 1-based word ranges using codepoint indices.
+ */
+export function getWordCharRanges(text: string): WordCharRange[] {
+  const chars = Array.from(text);
+  const ranges: WordCharRange[] = [];
+  let i = 0;
+  while (i < chars.length) {
+    while (i < chars.length && /\s/.test(chars[i])) i++;
+    if (i >= chars.length) break;
+    const start = i;
+    while (i < chars.length && !/\s/.test(chars[i])) i++;
+    ranges.push({
+      wordIndex: ranges.length + 1,
+      startChar: start,
+      endChar: i,
+      text: chars.slice(start, i).join(''),
+    });
+  }
+  return ranges;
+}
+
+export function getWordFormatMap(
+  wordFormats?: CueWordFormat[]
+): Map<number, WordFormatFlags> {
+  const map = new Map<number, WordFormatFlags>();
+  if (!wordFormats) return map;
+  for (const wf of wordFormats) {
+    if (!wf.bold && !wf.italic && !wf.underline && !wf.strikethrough) continue;
+    map.set(wf.wordIndex, {
+      bold: wf.bold || undefined,
+      italic: wf.italic || undefined,
+      underline: wf.underline || undefined,
+      strikethrough: wf.strikethrough || undefined,
+    });
+  }
+  return map;
+}
+
+export function formatWordFormatFlags(flags: WordFormatFlags): string {
+  let out = '';
+  if (flags.bold) out += 'b';
+  if (flags.italic) out += 'i';
+  if (flags.underline) out += 'u';
+  if (flags.strikethrough) out += 's';
+  return out;
+}
+
+export function formatWordFormats(wordFormats: CueWordFormat[]): string {
+  return [...wordFormats]
+    .filter((wf) => wf.wordIndex >= 1 && formatWordFormatFlags(wf).length > 0)
+    .sort((a, b) => a.wordIndex - b.wordIndex)
+    .map((wf) => `${wf.wordIndex}:${formatWordFormatFlags(wf)}`)
+    .join(' ');
+}
+
+export function parseWordFormatTokens(
+  tokens: string[],
+  lineNum = 1,
+  diagnostics?: ParseDiagnostic[]
+): CueWordFormat[] {
+  const byIndex = new Map<number, CueWordFormat>();
+
+  for (const rawTok of tokens) {
+    const tok = rawTok.trim();
+    if (!tok) continue;
+    const colonIdx = tok.indexOf(':');
+    if (colonIdx === -1) {
+      diagnostics?.push({
+        line: lineNum,
+        message: `Ignored malformed format token "${tok}" (expected "<wordIndex>:<bius>")`,
+        severity: 'warning',
+      });
+      continue;
+    }
+
+    const idxStr = tok.slice(0, colonIdx).trim();
+    const flagStr = tok.slice(colonIdx + 1).trim();
+    if (!/^\d+$/.test(idxStr)) {
+      diagnostics?.push({
+        line: lineNum,
+        message: `Ignored format token "${tok}" with invalid word index "${idxStr}"`,
+        severity: 'warning',
+      });
+      continue;
+    }
+
+    const wordIndex = parseInt(idxStr, 10);
+    if (!Number.isFinite(wordIndex) || wordIndex < 1) {
+      diagnostics?.push({
+        line: lineNum,
+        message: `Ignored format token "${tok}" (word index must be >= 1)`,
+        severity: 'warning',
+      });
+      continue;
+    }
+
+    if (!flagStr) {
+      diagnostics?.push({
+        line: lineNum,
+        message: `Ignored format token "${tok}" with empty formatting flags`,
+        severity: 'warning',
+      });
+      continue;
+    }
+
+    const existing: CueWordFormat = byIndex.get(wordIndex) ?? { wordIndex };
+    let appliedAny = false;
+    const unknownFlags: string[] = [];
+
+    for (const ch of flagStr.toLowerCase()) {
+      if (ch === 'b') {
+        existing.bold = true;
+        appliedAny = true;
+      } else if (ch === 'i') {
+        existing.italic = true;
+        appliedAny = true;
+      } else if (ch === 'u') {
+        existing.underline = true;
+        appliedAny = true;
+      } else if (ch === 's') {
+        existing.strikethrough = true;
+        appliedAny = true;
+      } else if (!unknownFlags.includes(ch)) {
+        unknownFlags.push(ch);
+      }
+    }
+
+    if (unknownFlags.length > 0) {
+      diagnostics?.push({
+        line: lineNum,
+        message: `Ignored unsupported format flag(s) "${unknownFlags.join('')}" on word ${wordIndex} (expected b, i, u, s)`,
+        severity: 'warning',
+      });
+    }
+
+    if (appliedAny) {
+      byIndex.set(wordIndex, existing);
+    }
+  }
+
+  return Array.from(byIndex.values()).sort((a, b) => a.wordIndex - b.wordIndex);
+}
+
 export type CuePropertyMatch =
   | { kind: 'time'; exact: true }
   | { kind: 'ruby'; exact: true }
+  | { kind: 'format'; exact: true }
   | { kind: 'syllable' | 'syllabletime'; exact: boolean };
 
 export function classifyCuePropertyKey(rawKey: string): CuePropertyMatch | null {
@@ -1275,6 +1465,7 @@ export function classifyCuePropertyKey(rawKey: string): CuePropertyMatch | null 
   const norm = trimmed.toLowerCase().replace(/[-_]+/g, '');
   if (norm === 'time') return { kind: 'time', exact: true };
   if (norm === 'ruby') return { kind: 'ruby', exact: true };
+  if (norm === 'format') return { kind: 'format', exact: true };
   if (norm === 'layer' || norm === 'zindex') return null;
   if (norm === 'syllable') return { kind: 'syllable', exact: true };
   if (norm === 'syllabletime') return { kind: 'syllabletime', exact: true };
@@ -1329,6 +1520,7 @@ export function parseCsSubSource(
     sylCounts: number[] | null;
     sylTimesSec: number[] | null;
     rubyTokens: string[] | null;
+    formatTokens: Array<{ token: string; line: number }> | null;
     headerLine: number;
   }
 
@@ -1592,6 +1784,7 @@ export function parseCsSubSource(
         let sylCounts: number[] | null = null;
         let sylTimesSec: number[] | null = null;
         let rubyTokens: string[] | null = null;
+        let formatTokens: Array<{ token: string; line: number }> | null = null;
 
         for (let lIdx = 0; lIdx < innerLines.length; lIdx++) {
           const lineStr = innerLines[lIdx];
@@ -1611,6 +1804,14 @@ export function parseCsSubSource(
               const tokens = pVal ? pVal.split(/\s+/).filter(Boolean) : [];
               if (tokens.length > 0) {
                 rubyTokens = tokens;
+              }
+            } else if (propMatch.kind === 'format') {
+              const tokens = pVal ? pVal.split(/\s+/).filter(Boolean) : [];
+              if (tokens.length > 0) {
+                if (!formatTokens) formatTokens = [];
+                for (const token of tokens) {
+                  formatTokens.push({ token, line: elLine + lIdx });
+                }
               }
             } else if (propMatch.kind === 'syllable') {
               if (!propMatch.exact) {
@@ -1715,6 +1916,7 @@ export function parseCsSubSource(
           sylCounts,
           sylTimesSec,
           rubyTokens,
+          formatTokens,
           headerLine: elLine,
         });
       }
@@ -1797,6 +1999,34 @@ export function parseCsSubSource(
       }
     }
 
+    let wordFormats: CueWordFormat[] | undefined;
+    if (rc.formatTokens && rc.formatTokens.length > 0) {
+      const merged = new Map<number, CueWordFormat>();
+      const wordCount = getWordCharRanges(rc.rawText).length;
+      for (const entry of rc.formatTokens) {
+        const parsedEntries = parseWordFormatTokens([entry.token], entry.line, diagnostics);
+        for (const pe of parsedEntries) {
+          if (pe.wordIndex > wordCount) {
+            diagnostics.push({
+              line: entry.line,
+              message: `Format target word ${pe.wordIndex} exceeds cue word count (${wordCount}); ignored`,
+              severity: 'warning',
+            });
+            continue;
+          }
+          const existing: CueWordFormat = merged.get(pe.wordIndex) ?? { wordIndex: pe.wordIndex };
+          if (pe.bold) existing.bold = true;
+          if (pe.italic) existing.italic = true;
+          if (pe.underline) existing.underline = true;
+          if (pe.strikethrough) existing.strikethrough = true;
+          merged.set(pe.wordIndex, existing);
+        }
+      }
+      if (merged.size > 0) {
+        wordFormats = Array.from(merged.values()).sort((a, b) => a.wordIndex - b.wordIndex);
+      }
+    }
+
     const styleWritingMode = styles[resolved]?.writingMode;
     const writingMode: WritingMode | undefined =
       isVertical ? 'vertical-rl' : styleWritingMode;
@@ -1809,6 +2039,7 @@ export function parseCsSubSource(
       rawText: rc.rawText,
       syllables,
       writingMode,
+      wordFormats,
     });
   }
 
@@ -1876,7 +2107,7 @@ export function evaluateKeyframePosition(
   endMs: number,
   style: StyleRule | undefined,
   keyframes: Record<string, KeyframeStop[]> | undefined
-): { x?: number; y?: number; opacity?: number; blurPx?: number } | null {
+): { x?: number; y?: number; opacity?: number; blurPx?: number; transform3d?: Transform3DState } | null {
   if (!style) return null;
 
   const animList: CueAnimationRef[] =
@@ -1899,6 +2130,7 @@ export function evaluateKeyframePosition(
   let outY: number | undefined;
   let outOpacity: number | undefined = style.opacity;
   let outBlurPx: number | undefined = style.filterBlurPx;
+  let outTransform: Transform3DState | undefined = style.transform3d;
   let evaluatedAny = false;
 
   if (keyframes && animList.length > 0) {
@@ -1922,6 +2154,7 @@ export function evaluateKeyframePosition(
       const hasYTrack = stops.some((s) => s.y !== undefined);
       const hasOpacityTrack = stops.some((s) => s.opacity !== undefined);
       const hasBlurTrack = stops.some((s) => s.blurPx !== undefined);
+      const hasTransformTrack = stops.some((s) => s.transform3d !== undefined);
 
       const first = stops[0];
       const last = stops[stops.length - 1];
@@ -1930,6 +2163,7 @@ export function evaluateKeyframePosition(
       let stopY: number | undefined;
       let stopOp: number | undefined;
       let stopBlur: number | undefined;
+      let stopTransform: Transform3DState | undefined;
 
       if (rawPct <= first.offsetPct) {
         if (fillMode !== 'both' && fillMode !== 'backwards') continue;
@@ -1937,12 +2171,14 @@ export function evaluateKeyframePosition(
         if (hasYTrack) stopY = first.y ?? style.y;
         if (hasOpacityTrack) stopOp = first.opacity ?? 1;
         if (hasBlurTrack) stopBlur = first.blurPx ?? style.filterBlurPx ?? 0;
+        if (hasTransformTrack) stopTransform = first.transform3d ?? style.transform3d;
       } else if (rawPct >= last.offsetPct) {
         if (fillMode !== 'both' && fillMode !== 'forwards') continue;
         if (hasXTrack) stopX = last.x ?? style.x;
         if (hasYTrack) stopY = last.y ?? style.y;
         if (hasOpacityTrack) stopOp = last.opacity ?? 1;
         if (hasBlurTrack) stopBlur = last.blurPx ?? style.filterBlurPx ?? 0;
+        if (hasTransformTrack) stopTransform = last.transform3d ?? style.transform3d;
       } else {
         let s0 = first;
         let s1 = last;
@@ -1977,6 +2213,13 @@ export function evaluateKeyframePosition(
           const b1 = s1.blurPx ?? b0;
           stopBlur = Math.max(0, b0 + (b1 - b0) * easedT);
         }
+        if (hasTransformTrack) {
+          stopTransform = interpolateTransform3D(
+            s0.transform3d ?? style.transform3d,
+            s1.transform3d ?? s0.transform3d ?? style.transform3d,
+            easedT
+          );
+        }
       }
 
       evaluatedAny = true;
@@ -1986,10 +2229,20 @@ export function evaluateKeyframePosition(
         outOpacity = outOpacity !== undefined ? outOpacity * stopOp : stopOp;
       }
       if (stopBlur !== undefined) outBlurPx = stopBlur;
+      if (stopTransform !== undefined) {
+        outTransform = outTransform
+          ? mergeTransform3D(outTransform, stopTransform)
+          : stopTransform;
+      }
     }
   }
 
-  if (!evaluatedAny && outOpacity === undefined && outBlurPx === undefined) {
+  if (
+    !evaluatedAny &&
+    outOpacity === undefined &&
+    outBlurPx === undefined &&
+    outTransform === undefined
+  ) {
     return null;
   }
 
@@ -1998,6 +2251,7 @@ export function evaluateKeyframePosition(
     y: outY,
     opacity: outOpacity,
     blurPx: outBlurPx,
+    transform3d: outTransform,
   };
 }
 
@@ -2154,6 +2408,30 @@ function applyStyleProp(
       if (Number.isFinite(n)) rule.effectSpeed = Math.max(0.1, Math.min(4, n));
       break;
     }
+    case 'scene-effect': {
+      const eff = val.trim().toLowerCase() as SceneEffectId;
+      if (SCENE_EFFECT_IDS.has(eff)) {
+        rule.sceneEffect = eff;
+      } else {
+        rule.sceneEffect = 'none';
+        diagnostics.push({
+          line: lineNum,
+          message: `Unsupported scene-effect "${val}", using "none"`,
+          severity: 'warning',
+        });
+      }
+      break;
+    }
+    case 'scene-intensity': {
+      const n = parseFloat(val);
+      if (Number.isFinite(n)) rule.sceneIntensity = Math.max(0, Math.min(3, n));
+      break;
+    }
+    case 'scene-speed': {
+      const n = parseFloat(val);
+      if (Number.isFinite(n)) rule.sceneSpeed = Math.max(0.1, Math.min(4, n));
+      break;
+    }
     case 'align':
       if (val === 'left' || val === 'center' || val === 'right') rule.align = val;
       break;
@@ -2225,6 +2503,20 @@ function applyStyleProp(
       const blurPx = parseCssBlurPx(val);
       if (blurPx !== null) {
         rule.filterBlurPx = blurPx;
+      }
+      break;
+    }
+    case 'transform': {
+      const t3d = parseCssTransform3D(val, 1920, 1080, rule.fontSize);
+      if (t3d !== null) {
+        rule.transform3d = t3d;
+      }
+      break;
+    }
+    case 'transform-origin': {
+      const origin = parseCssTransformOrigin(val);
+      if (origin !== null) {
+        rule.transformOrigin = origin;
       }
       break;
     }
@@ -2495,6 +2787,12 @@ export function serializeCsSubDocument(doc: CssSubDocument): string {
           .join(' ');
         lines.push(`    ruby = ${rubyList}`);
       }
+      if (cue.wordFormats && cue.wordFormats.length > 0) {
+        const fmtLine = formatWordFormats(cue.wordFormats);
+        if (fmtLine) {
+          lines.push(`    format = ${fmtLine}`);
+        }
+      }
       lines.push('  </span>', '');
     } else {
       const svg = item.svg;
@@ -2584,6 +2882,14 @@ export function serializeCsSubDocument(doc: CssSubDocument): string {
     if (r.filterBlurPx !== undefined && r.filterBlurPx > 0) {
       lines.push(`  filter: blur(${Number(r.filterBlurPx.toFixed(3))}px);`);
     }
+    if (r.transform3d && hasActive3DTransform(r.transform3d)) {
+      lines.push(`  transform: ${formatTransform3DCss(r.transform3d)};`);
+    }
+    if (r.transformOrigin) {
+      lines.push(
+        `  transform-origin: ${Number((r.transformOrigin[0] * 100).toFixed(1))}% ${Number((r.transformOrigin[1] * 100).toFixed(1))}%;`
+      );
+    }
 
     if (r.animations && r.animations.length > 0) {
       const animListStr = r.animations
@@ -2621,6 +2927,13 @@ export function serializeCsSubDocument(doc: CssSubDocument): string {
       lines.push(`  effect-intensity: ${r.effectIntensity};`);
     if (sel === 'body' || r.effectSpeed !== body.effectSpeed)
       lines.push(`  effect-speed: ${r.effectSpeed};`);
+    if (r.sceneEffect && r.sceneEffect !== 'none') {
+      lines.push(`  scene-effect: ${r.sceneEffect};`);
+      if (r.sceneIntensity !== undefined && r.sceneIntensity !== 1)
+        lines.push(`  scene-intensity: ${r.sceneIntensity};`);
+      if (r.sceneSpeed !== undefined && r.sceneSpeed !== 1)
+        lines.push(`  scene-speed: ${r.sceneSpeed};`);
+    }
     if (sel === 'body' || (!isSvgStyle && r.align !== body.align))
       lines.push(`  align: ${r.align};`);
     if (sel === 'body' || (!isSvgStyle && r.bottomMargin !== body.bottomMargin))
@@ -2639,6 +2952,7 @@ export function serializeCsSubDocument(doc: CssSubDocument): string {
         if (stop.y !== undefined) decls.push(`top: ${Number((stop.y * 100).toFixed(2))}%;`);
         if (stop.opacity !== undefined) decls.push(`opacity: ${Number(stop.opacity.toFixed(2))};`);
         if (stop.blurPx !== undefined) decls.push(`filter: blur(${Number(stop.blurPx.toFixed(3))}px);`);
+        if (stop.transform3d) decls.push(`transform: ${formatTransform3DCss(stop.transform3d)};`);
         lines.push(`  ${pctLabel} { ${decls.join(' ')} }`);
       }
       lines.push('}', '');

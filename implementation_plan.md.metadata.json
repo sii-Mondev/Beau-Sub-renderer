@@ -1,0 +1,6 @@
+{
+  "summary":  "Implementation plan for integrating all extra presets from advanced-effects.css grouped into Cue Effects and Canvas-Wide Effects, with CSS scene-effect support, WebGL2/GLSL scene shader pass, extended cue animation evaluators, and grouped dropdown/preset pickers in the Dialog/Styles editor.",
+  "updatedAt":  "2026-12-28T05:04:36.802410792Z",
+  "requestFeedback":  true,
+  "userFacing":  true
+}

@@ -7,14 +7,17 @@ import {
   OVERLAY_FRAG_SRC,
   OVERLAY_VERT_SRC,
 } from '../shaders/glslShaders';
+import { GL_LOADER_CPP, GL_LOADER_HPP } from './glLoaderTemplate';
+import {
+  generateLibmpvExportFiles,
+  type ExportedSourceFileSpec,
+} from './libmpvTemplates';
+import { generateVlcPluginExportFiles } from './vlcPluginTemplates';
 import type { ShaderUniformParams, VectorOverlayConfig } from '../types/subtitle';
 
-export interface CppSourceFile {
-  path: string;
-  language: 'cmake' | 'json' | 'cpp' | 'glsl' | 'markdown' | 'cssub' | 'svg';
-  summary: string;
-  content: string;
-}
+export type ExportModuleId = ExportedSourceFileSpec['module'];
+
+export type CppSourceFile = ExportedSourceFileSpec;
 
 const DEFAULT_UNIFORMS: ShaderUniformParams = {
   glowRadius: 1.0,
@@ -53,20 +56,177 @@ export function generateCppSourceFiles(
   return [
     {
       path: 'CMakeLists.txt',
+      module: 'root',
       language: 'cmake',
-      summary: 'CMake 3.24+ building linkable libcssub (KissFFT + ThorVG + HarfBuzz + C ABI) and SDL3 viewer.',
+      summary: 'Root CMake orchestrating 01-core-glsl-renderer, 02-libmpv-export, and 03-vlc-plugin-export with independent flags.',
       content: `cmake_minimum_required(VERSION 3.24)
-project(csSub VERSION 1.0.0 LANGUAGES C CXX)
+project(csSubMediaPlayerExport VERSION 1.0.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-if(EMSCRIPTEN)
-  set(CMAKE_EXECUTABLE_SUFFIX ".html")
+option(CSSUB_BUILD_VIEWER "Build optional standalone SDL3 viewer inside 01-core-glsl-renderer" ON)
+option(CSSUB_BUILD_LIBMPV "Build reusable libmpv C adapter library (02-libmpv-export)" OFF)
+option(CSSUB_BUILD_VLC_PLUGIN "Build VLC 3.x video filter plugin scaffold (03-vlc-plugin-export)" OFF)
+
+set(CSSUB_SHARED_ASSETS_DIR "\${CMAKE_CURRENT_SOURCE_DIR}/assets" CACHE PATH "Shared studio assets directory")
+set(CSSUB_SHARED_SHADERS_DIR "\${CMAKE_CURRENT_SOURCE_DIR}/shaders" CACHE PATH "Shared GLSL ES 3.00 shaders directory")
+
+include(CTest)
+
+add_subdirectory(01-core-glsl-renderer)
+
+if(CSSUB_BUILD_LIBMPV)
+  add_subdirectory(02-libmpv-export)
 endif()
 
-find_package(SDL3 CONFIG REQUIRED)
+if(CSSUB_BUILD_VLC_PLUGIN)
+  add_subdirectory(03-vlc-plugin-export)
+endif()
+`,
+    },
+    {
+      path: 'vcpkg.json',
+      module: 'root',
+      language: 'json',
+      summary: 'vcpkg manifest provisioning FreeType, HarfBuzz, FriBidi, KissFFT, ThorVG, and optional SDL3 viewer feature.',
+      content: JSON.stringify(
+        {
+          $schema:
+            'https://raw.githubusercontent.com/microsoft/vcpkg-tool/main/docs/vcpkg.schema.json',
+          name: 'cssub',
+          version: '1.0.0',
+          description:
+            'Modular C++20 subtitle renderer SDK: SDL3-free OpenGL ES 3.0 core, libmpv C adapter, and VLC 3.x plugin scaffold.',
+          dependencies: [
+            'freetype',
+            'harfbuzz',
+            'fribidi',
+            'kissfft',
+            'thorvg',
+          ],
+          features: {
+            viewer: {
+              description: 'Optional standalone SDL3 studio preview viewer',
+              dependencies: ['sdl3'],
+            },
+          },
+        },
+        null,
+        2
+      ),
+    },
+    {
+      path: 'CMakePresets.json',
+      module: 'root',
+      language: 'json',
+      summary: 'CMake presets for full core + SDL3 viewer, libmpv adapter, and VLC 3.x plugin builds.',
+      content: JSON.stringify(
+        {
+          version: 6,
+          configurePresets: [
+            {
+              name: 'windows-x64-vcpkg',
+              displayName: 'Windows x64 MSVC + vcpkg (Core + SDL3 Viewer)',
+              generator: 'Ninja',
+              binaryDir: '${sourceDir}/build/windows-x64',
+              architecture: { value: 'x64', strategy: 'external' },
+              cacheVariables: {
+                CMAKE_BUILD_TYPE: 'Release',
+                CMAKE_TOOLCHAIN_FILE: '$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake',
+                VCPKG_TARGET_TRIPLET: 'x64-windows',
+                CSSUB_BUILD_VIEWER: 'ON',
+                CSSUB_BUILD_LIBMPV: 'OFF',
+                CSSUB_BUILD_VLC_PLUGIN: 'OFF',
+              },
+            },
+            {
+              name: 'libmpv-adapter',
+              displayName: 'Core + libmpv C Adapter (No SDL3)',
+              binaryDir: '${sourceDir}/build/libmpv',
+              cacheVariables: {
+                CMAKE_BUILD_TYPE: 'Release',
+                CSSUB_BUILD_VIEWER: 'OFF',
+                CSSUB_BUILD_LIBMPV: 'ON',
+                CSSUB_BUILD_VLC_PLUGIN: 'OFF',
+              },
+            },
+            {
+              name: 'vlc3-plugin',
+              displayName: 'Core + VLC 3.x Plugin (No SDL3)',
+              binaryDir: '${sourceDir}/build/vlc3',
+              cacheVariables: {
+                CMAKE_BUILD_TYPE: 'Release',
+                CSSUB_BUILD_VIEWER: 'OFF',
+                CSSUB_BUILD_LIBMPV: 'OFF',
+                CSSUB_BUILD_VLC_PLUGIN: 'ON',
+              },
+            },
+          ],
+          buildPresets: [
+            { name: 'windows-x64-vcpkg', configurePreset: 'windows-x64-vcpkg' },
+            { name: 'libmpv-adapter', configurePreset: 'libmpv-adapter' },
+            { name: 'vlc3-plugin', configurePreset: 'vlc3-plugin' },
+          ],
+        },
+        null,
+        2
+      ),
+    },
+    {
+      path: 'README.md',
+      module: 'root',
+      language: 'markdown',
+      summary: 'Overview of the three-folder media player export workspace and independent CMake flags.',
+      content: `# csSub Media Player Export SDK
+
+Modular C++20 subtitle, karaoke shader, KissFFT audio-reactive, and ThorVG SVG vector overlay SDK organized into three sibling folders with shared \`shaders/\` and \`assets/\`:
+
+1. **\`01-core-glsl-renderer/\`** — Host-agnostic, **SDL3-free** OpenGL ES 3.0 renderer library (\`libcssub\`) with built-in GL proc-address loader, public C ABI, headless CTest resilience suite, and opt-in standalone SDL3 preview viewer (\`viewer/\`).
+2. **\`02-libmpv-export/\`** — Reusable C adapter library (\`cssub_mpv_adapter\`) wrapping \`mpv_render_context\` and \`mpv_opengl_fbo\` compositing for existing libmpv host applications.
+3. **\`03-vlc-plugin-export/\`** — VLC 3.x video filter plugin scaffold (\`cssub_vlc_plugin\`) with \`vlc_plugin.h\` config options, frame PTS sync, and an OpenGL context bridge hook.
+
+## Quick Build Commands
+
+### 1. Core GLSL Renderer + Optional SDL3 Viewer (Windows MSVC + vcpkg)
+\`\`\`powershell
+cmake --preset windows-x64-vcpkg
+cmake --build --preset windows-x64-vcpkg
+ctest --test-dir build/windows-x64 --output-on-failure
+\`\`\`
+
+### 2. Core + libmpv C Adapter (Zero SDL3 dependency)
+\`\`\`bash
+cmake --preset libmpv-adapter
+cmake --build --preset libmpv-adapter
+\`\`\`
+
+### 3. Core + VLC 3.x Plugin Scaffold (Zero SDL3 dependency)
+\`\`\`bash
+cmake --preset vlc3-plugin
+cmake --build --preset vlc3-plugin
+\`\`\`
+
+Pass \`-DCSSUB_BUILD_VIEWER=OFF\` anytime to build \`cssub_core\` purely for media player integration without SDL3 installed.
+`,
+    },
+    {
+      path: '01-core-glsl-renderer/CMakeLists.txt',
+      module: 'core',
+      language: 'cmake',
+      summary: 'Builds SDL3-free libcssub core library, optional SDL3 viewer, and headless CTest resilience suite.',
+      content: `cmake_minimum_required(VERSION 3.24)
+project(csSubCore VERSION 1.0.0 LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+option(CSSUB_BUILD_VIEWER "Build optional standalone SDL3 viewer" OFF)
+set(CSSUB_SHARED_ASSETS_DIR "\${CMAKE_CURRENT_SOURCE_DIR}/../assets" CACHE PATH "Shared assets directory")
+set(CSSUB_SHARED_SHADERS_DIR "\${CMAKE_CURRENT_SOURCE_DIR}/../shaders" CACHE PATH "Shared shaders directory")
+
 find_package(Freetype REQUIRED)
 find_package(harfbuzz CONFIG REQUIRED)
 find_package(kissfft CONFIG REQUIRED)
@@ -106,17 +266,21 @@ elseif(TARGET PkgConfig::THORVG)
   set(CSSUB_THORVG_TARGET PkgConfig::THORVG)
 endif()
 
-# Reusable C/C++20 Core Subtitle, KissFFT Audio & ThorVG Vector Renderer Library (libcssub)
+# Host-agnostic, SDL3-free C/C++20 Core Subtitle, KissFFT Audio & ThorVG Vector Renderer (libcssub)
 add_library(cssub_core STATIC
   src/parser/CssSubParser.cpp
   src/text/TextPipeline.cpp
   src/audio/AudioAnalyzer.cpp
   src/vector/VectorOverlay.cpp
+  src/render/GlLoader.cpp
   src/render/ShaderProgram.cpp
   src/render/SubtitleRenderer.cpp
   src/c_api/CssSubCApi.cpp
 )
-set_target_properties(cssub_core PROPERTIES OUTPUT_NAME cssub)
+set_target_properties(cssub_core PROPERTIES
+  OUTPUT_NAME cssub
+  POSITION_INDEPENDENT_CODE ON
+)
 
 target_include_directories(cssub_core
   PUBLIC \${CMAKE_CURRENT_SOURCE_DIR}/include
@@ -132,7 +296,6 @@ if(THORVG_INCLUDE_DIR)
 endif()
 
 target_link_libraries(cssub_core PUBLIC
-  SDL3::SDL3
   Freetype::Freetype
   harfbuzz::harfbuzz
   \${CSSUB_KISSFFT_TARGET}
@@ -152,24 +315,31 @@ endif()
 
 if(WIN32)
   target_compile_definitions(cssub_core PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
-  target_link_libraries(cssub_core PUBLIC opengl32)
 endif()
 
-# Standalone SDL3 + OpenGL ES 3.0 Studio Viewer Executable
-add_executable(cssub_viewer
-  src/main.cpp
-  src/ui/SeekbarEditor.cpp
-)
-target_include_directories(cssub_viewer PRIVATE \${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_link_libraries(cssub_viewer PRIVATE cssub_core)
+# Optional standalone SDL3 + OpenGL ES 3.0 Studio Viewer Executable
+if(CSSUB_BUILD_VIEWER)
+  find_package(SDL3 CONFIG REQUIRED)
+  add_executable(cssub_viewer
+    viewer/main.cpp
+    viewer/SeekbarEditor.cpp
+  )
+  target_include_directories(cssub_viewer PRIVATE
+    \${CMAKE_CURRENT_SOURCE_DIR}/src
+    \${CMAKE_CURRENT_SOURCE_DIR}/viewer
+  )
+  target_link_libraries(cssub_viewer PRIVATE cssub_core SDL3::SDL3)
+  if(WIN32)
+    target_link_libraries(cssub_viewer PRIVATE opengl32)
+  endif()
 
-# Copy shared GLSL ES 3.00 shaders, fonts, SVG overlay, and sample .cssub beside binary
-add_custom_command(TARGET cssub_viewer POST_BUILD
-  COMMAND \${CMAKE_COMMAND} -E copy_directory
-    \${CMAKE_CURRENT_SOURCE_DIR}/shaders $<TARGET_FILE_DIR:cssub_viewer>/shaders
-  COMMAND \${CMAKE_COMMAND} -E copy_directory
-    \${CMAKE_CURRENT_SOURCE_DIR}/assets $<TARGET_FILE_DIR:cssub_viewer>/assets
-)
+  add_custom_command(TARGET cssub_viewer POST_BUILD
+    COMMAND \${CMAKE_COMMAND} -E copy_directory
+      \${CSSUB_SHARED_SHADERS_DIR} $<TARGET_FILE_DIR:cssub_viewer>/shaders
+    COMMAND \${CMAKE_COMMAND} -E copy_directory
+      \${CSSUB_SHARED_ASSETS_DIR} $<TARGET_FILE_DIR:cssub_viewer>/assets
+  )
+endif()
 
 # Headless CTest resilience verification (parser, timing, SVG fallbacks, layer sorting)
 include(CTest)
@@ -184,105 +354,21 @@ endif()
 `,
     },
     {
-      path: 'vcpkg.json',
-      language: 'json',
-      summary: 'vcpkg manifest provisioning SDL3, FreeType, HarfBuzz, FriBidi, KissFFT, and ThorVG.',
-      content: JSON.stringify(
-        {
-          $schema:
-            'https://raw.githubusercontent.com/microsoft/vcpkg-tool/main/docs/vcpkg.schema.json',
-          name: 'cssub',
-          version: '1.0.0',
-          description:
-            'Custom SDL3 OpenGL ES 3.0 subtitle, KissFFT audio-reactive shader, and ThorVG vector overlay renderer library.',
-          dependencies: [
-            'sdl3',
-            'freetype',
-            'harfbuzz',
-            'fribidi',
-            'kissfft',
-            'thorvg',
-          ],
-        },
-        null,
-        2
-      ),
-    },
-    {
-      path: 'CMakePresets.json',
-      language: 'json',
-      summary: 'Preset configurations for Windows MSVC x64 with vcpkg toolchain integration.',
-      content: JSON.stringify(
-        {
-          version: 6,
-          configurePresets: [
-            {
-              name: 'windows-x64-vcpkg',
-              displayName: 'Windows x64 MSVC + vcpkg',
-              generator: 'Ninja',
-              binaryDir: '${sourceDir}/build/windows-x64',
-              architecture: { value: 'x64', strategy: 'external' },
-              cacheVariables: {
-                CMAKE_BUILD_TYPE: 'Release',
-                CMAKE_TOOLCHAIN_FILE: '$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake',
-                VCPKG_TARGET_TRIPLET: 'x64-windows',
-              },
-            },
-            {
-              name: 'wasm-emscripten',
-              displayName: 'WebAssembly + WebGL2 (Emscripten)',
-              binaryDir: '${sourceDir}/build/wasm',
-              cacheVariables: {
-                CMAKE_BUILD_TYPE: 'Release',
-              },
-            },
-          ],
-          buildPresets: [
-            { name: 'windows-x64-vcpkg', configurePreset: 'windows-x64-vcpkg' },
-            { name: 'wasm-emscripten', configurePreset: 'wasm-emscripten' },
-          ],
-        },
-        null,
-        2
-      ),
-    },
-    {
-      path: 'README.md',
+      path: '01-core-glsl-renderer/README.md',
+      module: 'core',
       language: 'markdown',
-      summary: 'Build instructions for libcssub (KissFFT + ThorVG C ABI), Windows MSVC + vcpkg, and SDL3 viewer.',
-      content: `# csSub Desktop & libcssub C Renderer Library
+      summary: 'Documentation for the SDL3-free libcssub core renderer, GL proc-address loader, and optional viewer.',
+      content: `# 01 — Core GLSL Renderer (\`libcssub\`)
 
-Native C++20 custom subtitle, audio-reactive shader, and SVG vector overlay renderer synchronized with your WebGL2 studio session:
-- **libcssub (\`cssub_core\`)**: Linkable C/C++ renderer library exposing \`include/cssub/cssub.h\`
-- **KissFFT (\`kissfft\`)**: Real-time 1024-pt Hann-windowed PCM spectrum analyzer computing smoothed \`u_audioBands\` (\`bass\`, \`mid\`, \`treble\`, \`rms\`)
-- **ThorVG (\`thorvg\`)**: Portable C++ vector graphics engine parsing and rasterizing SVGs into straight-alpha RGBA8 textures for Pass 1.5 vector overlays
-- **FriBidi + HarfBuzz + FreeType**: Unicode BiDi visual reordering, OpenType shaping, and 8px Euclidean SDF glyph atlas packing
-- **SDL3 + OpenGL ES 3.0**: Shared GLSL ES 3.00 shaders identical to the csSub WebGL2 preview
+Host-agnostic, **SDL3-free** C++20 subtitle renderer exposing \`include/cssub/cssub.h\`:
+- **Built-in GL ES 3.0 Loader (\`src/render/GlLoader.hpp\`)**: Populated via host \`get_proc_address(ctx, name)\` — compatible with SDL3, libmpv, VLC, Qt, GLFW, or Win32/WGL.
+- **KissFFT (\`kissfft\`)**: Real-time 1024-pt Hann-windowed PCM spectrum analyzer computing smoothed \`u_audioBands\` (\`bass\`, \`mid\`, \`treble\`, \`rms\`).
+- **ThorVG (\`thorvg\`)**: Portable C++ vector graphics engine rasterizing SVGs into straight-alpha RGBA8 textures.
+- **FriBidi + HarfBuzz + FreeType**: Unicode BiDi visual reordering, OpenType shaping, and 8px Euclidean SDF glyph atlas packing.
+- **Composite Blending Mode**: Call \`cssub_set_composite_mode(engine, 1)\` to overlay subtitles without clearing underlying video frames.
+- **Vertex Attribute Parity**: 15-float instanced glyph layout matching the studio \`glyph.vert\` shader (including italic \`a_skew\` at location 5).
 
-## Windows MSVC Build (CMake + vcpkg)
-
-1. Ensure \`VCPKG_ROOT\` points to your vcpkg installation and run inside a **x64 Native Tools Command Prompt for VS 2022**:
-
-\`\`\`powershell
-cmake --preset windows-x64-vcpkg
-cmake --build --preset windows-x64-vcpkg
-ctest --test-dir build/windows-x64 --output-on-failure
-.\\build\\windows-x64\\cssub_viewer.exe assets\\demo.cssub
-\`\`\`
-
-Pass \`--no-backdrop\` to disable Pass 1 \`RenderTestBackdrop()\` and composite transparent SVG overlays + subtitles over an external video pass.
-
-## Using libcssub C ABI in Your Video Engine
-
-Include \`include/cssub/cssub.h\` and link target \`cssub_core\` (\`libcssub\`):
-- \`cssub_create(fonts_dir, shader_dir)\` / \`cssub_destroy(engine)\`
-- \`cssub_load_script_file(engine, path)\` or \`cssub_load_script_memory(engine, utf8)\`
-- \`cssub_push_audio_pcm(engine, mono_float_samples, count, sample_rate_hz)\` (runs KissFFT -> \`u_audioBands\`)
-- \`cssub_load_svg_file(engine, path)\` / \`cssub_load_svg_memory(engine, xml)\` (runs ThorVG -> RGBA8 overlay texture)
-- \`cssub_set_svg_transform(engine, transform)\`
-- \`cssub_render_frame(engine, width, height, time_ms, dt_sec)\`
-
-## Hotkeys inside Desktop Window
+## Optional Standalone Viewer Hotkeys (\`viewer/\`)
 - \`Space\`: Play / Pause timeline
 - \`Left\` / \`Right\`: Seek -100ms / +100ms (\`Shift\` for +-1000ms)
 - \`[\` / \`]\`: Snap active cue Start / End timestamp to playhead
@@ -298,13 +384,14 @@ Include \`include/cssub/cssub.h\` and link target \`cssub_core\` (\`libcssub\`):
 - \`V\`: Toggle ThorVG \`VectorOverlay\` visibility
 - \`L\`: Toggle timeline loop
 - \`1\` / \`2\` / \`3\`: Set playback speed (\`0.5x\` / \`1.0x\` / \`1.5x\`)
-- \`Escape\`: Deselect active cue (empty backdrop clicks also deselect)
+- \`Escape\`: Deselect active cue
 `,
     },
     {
-      path: 'include/cssub/cssub.h',
+      path: '01-core-glsl-renderer/include/cssub/cssub.h',
+      module: 'core',
       language: 'cpp',
-      summary: 'Public extern "C" ABI header for linking libcssub (KissFFT PCM input, ThorVG overlay, and subtitle playback) into external C/C++ engines.',
+      summary: 'Public SDL3-free extern "C" ABI with GL proc-address loader and composite mode control.',
       content: `#pragma once
 
 #ifdef __cplusplus
@@ -312,6 +399,9 @@ extern "C" {
 #endif
 
 typedef struct CssSubEngine CssSubEngine;
+
+/* Host-supplied OpenGL ES 3.0 / OpenGL 3.3+ symbol resolver (e.g. SDL_GL_GetProcAddress, glfwGetProcAddress). */
+typedef void* (*CssSubGlGetProcAddressFn)(void* ctx, const char* name);
 
 typedef struct CssSubAudioBands {
   float bass;
@@ -329,6 +419,13 @@ typedef struct CssSubVectorTransform {
   int visible;             /* Non-zero to draw SVG overlay */
 } CssSubVectorTransform;
 
+/* Recommended entry point: loads GL entry points via host callback and creates engine. */
+CssSubEngine* cssub_create_with_gl(const char* fonts_dir,
+                                   const char* shader_dir,
+                                   CssSubGlGetProcAddressFn get_proc_address,
+                                   void* get_proc_address_ctx);
+
+/* Legacy convenience entry point (requires GL symbols to already be loaded via cssub_gl::Load). */
 CssSubEngine* cssub_create(const char* fonts_dir, const char* shader_dir);
 void cssub_destroy(CssSubEngine* engine);
 
@@ -336,6 +433,9 @@ int cssub_load_script_file(CssSubEngine* engine, const char* cssub_path);
 int cssub_load_script_memory(CssSubEngine* engine, const char* cssub_utf8);
 
 void cssub_set_debug_backdrop(CssSubEngine* engine, int enabled, int pattern);
+
+/* When enabled (1), skips glClear so subtitles composite cleanly over existing video pixels. */
+void cssub_set_composite_mode(CssSubEngine* engine, int preserve_target_color);
 
 /* Feed mono float PCM [-1.0, 1.0] into KissFFT spectrum analyzer (populates u_audioBands) */
 void cssub_push_audio_pcm(CssSubEngine* engine, const float* mono_samples, int sample_count, int sample_rate_hz);
@@ -348,7 +448,7 @@ int cssub_load_svg_file(CssSubEngine* engine, const char* svg_path);
 int cssub_load_svg_memory(CssSubEngine* engine, const char* svg_xml_utf8);
 void cssub_set_svg_transform(CssSubEngine* engine, CssSubVectorTransform transform);
 
-/* Execute Pass 1 (optional backdrop) -> Pass 1.5 (ThorVG) -> Pass 2 (SDF Subtitles) */
+/* Execute Pass 1 (optional backdrop / preserve target) -> Pass 1.5 (ThorVG) -> Pass 2 (SDF Subtitles) */
 void cssub_render_frame(CssSubEngine* engine, int width, int height, double time_ms, double dt_sec);
 
 #ifdef __cplusplus
@@ -357,7 +457,22 @@ void cssub_render_frame(CssSubEngine* engine, int width, int height, double time
 `,
     },
     {
-      path: 'src/audio/AudioAnalyzer.hpp',
+      path: '01-core-glsl-renderer/src/render/GlLoader.hpp',
+      module: 'core',
+      language: 'cpp',
+      summary: 'Minimal host-agnostic OpenGL ES 3.0 function pointer table and constants (zero SDL3 dependency).',
+      content: GL_LOADER_HPP,
+    },
+    {
+      path: '01-core-glsl-renderer/src/render/GlLoader.cpp',
+      module: 'core',
+      language: 'cpp',
+      summary: 'Resolves OpenGL ES 3.0 symbols at runtime via host get_proc_address callback.',
+      content: GL_LOADER_CPP,
+    },
+    {
+      path: '01-core-glsl-renderer/src/audio/AudioAnalyzer.hpp',
+      module: 'core',
       language: 'cpp',
       summary: 'KissFFT real-FFT audio spectrum analyzer converting PCM samples into smoothed u_audioBands (bass, mid, treble, rms).',
       content: `#pragma once
@@ -417,7 +532,8 @@ private:
 `,
     },
     {
-      path: 'src/audio/AudioAnalyzer.cpp',
+      path: '01-core-glsl-renderer/src/audio/AudioAnalyzer.cpp',
+      module: 'core',
       language: 'cpp',
       summary: 'Implements 1024-pt Hann-windowed KissFFT spectrum binning and fast-attack / moderate-decay smoothing.',
       content: `#include "audio/AudioAnalyzer.hpp"
@@ -563,11 +679,12 @@ void AudioAnalyzer::Update(double dtSec) {
 `,
     },
     {
-      path: 'src/vector/VectorOverlay.hpp',
+      path: '01-core-glsl-renderer/src/vector/VectorOverlay.hpp',
+      module: 'core',
       language: 'cpp',
-      summary: 'ThorVG vector overlay loader, RGBA8 CPU rasterizer, and OpenGL ES 3.0 textured quad controller.',
+      summary: 'ThorVG vector overlay loader, RGBA8 CPU rasterizer, and host-agnostic GL ES 3.0 quad controller.',
       content: `#pragma once
-#include <SDL3/SDL_opengles2.h>
+#include "render/GlLoader.hpp"
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -626,7 +743,8 @@ private:
 `,
     },
     {
-      path: 'src/vector/VectorOverlay.cpp',
+      path: '01-core-glsl-renderer/src/vector/VectorOverlay.cpp',
+      module: 'core',
       language: 'cpp',
       summary: 'Integrates ThorVG (SwCanvas + Picture) to rasterize SVGs into straight-alpha RGBA8 OpenGL ES 3.0 textures.',
       content: `#include "vector/VectorOverlay.hpp"
@@ -878,12 +996,14 @@ void VectorOverlay::Draw(GLuint overlayProg, int width, int height, float bassEn
 `,
     },
     {
-      path: 'src/c_api/CssSubCApi.cpp',
+      path: '01-core-glsl-renderer/src/c_api/CssSubCApi.cpp',
+      module: 'core',
       language: 'cpp',
       summary: 'C ABI wrapper connecting external C/C++ media players to CssSubParser, TextPipeline, AudioAnalyzer, VectorOverlay, and SubtitleRenderer.',
       content: `#include "cssub/cssub.h"
 #include "audio/AudioAnalyzer.hpp"
 #include "parser/CssSubParser.hpp"
+#include "render/GlLoader.hpp"
 #include "render/SubtitleRenderer.hpp"
 #include "text/TextPipeline.hpp"
 #include "vector/VectorOverlay.hpp"
@@ -903,8 +1023,18 @@ struct CssSubEngine {
 
 extern "C" {
 
+CssSubEngine* cssub_create_with_gl(const char* fonts_dir,
+                                   const char* shader_dir,
+                                   CssSubGlGetProcAddressFn get_proc_address,
+                                   void* get_proc_address_ctx) {
+  if (!get_proc_address || !cssub_gl::Load(get_proc_address, get_proc_address_ctx)) {
+    return nullptr;
+  }
+  return cssub_create(fonts_dir, shader_dir);
+}
+
 CssSubEngine* cssub_create(const char* fonts_dir, const char* shader_dir) {
-  if (!fonts_dir || !shader_dir) return nullptr;
+  if (!fonts_dir || !shader_dir || !cssub_gl::IsLoaded()) return nullptr;
   auto* engine = new CssSubEngine();
   engine->fontsDir = fonts_dir;
   engine->shaderDir = shader_dir;
@@ -959,6 +1089,11 @@ void cssub_set_debug_backdrop(CssSubEngine* engine, int enabled, int pattern) {
   if (!engine) return;
   engine->renderer.SetDebugTestBackdrop(enabled != 0);
   engine->pattern = pattern;
+}
+
+void cssub_set_composite_mode(CssSubEngine* engine, int preserve_target_color) {
+  if (!engine) return;
+  engine->renderer.SetCompositeOverExisting(preserve_target_color != 0);
 }
 
 void cssub_push_audio_pcm(CssSubEngine* engine, const float* mono_samples, int sample_count, int sample_rate_hz) {
@@ -1018,11 +1153,11 @@ void cssub_render_frame(CssSubEngine* engine, int width, int height, double time
 `,
     },
     {
-      path: 'src/main.cpp',
+      path: '01-core-glsl-renderer/viewer/main.cpp',
+      module: 'core',
       language: 'cpp',
-      summary: 'SDL3 entry point creating an OpenGL ES 3.0 context, running KissFFT beat analysis, ThorVG overlay, and 3-pass rendering.',
+      summary: 'Optional standalone SDL3 viewer creating an OpenGL ES 3.0 context and supplying SDL_GL_GetProcAddress to libcssub.',
       content: `#include <SDL3/SDL.h>
-#include <SDL3/SDL_opengles2.h>
 #include <algorithm>
 #include <cmath>
 #include <iostream>
@@ -1031,12 +1166,16 @@ void cssub_render_frame(CssSubEngine* engine, int width, int height, double time
 
 #include "audio/AudioAnalyzer.hpp"
 #include "parser/CssSubParser.hpp"
+#include "render/GlLoader.hpp"
 #include "render/SubtitleRenderer.hpp"
 #include "text/TextPipeline.hpp"
-#include "ui/SeekbarEditor.hpp"
+#include "SeekbarEditor.hpp"
 #include "vector/VectorOverlay.hpp"
 
 namespace {
+void* SdlGetProcBridge(void*, const char* name) {
+  return reinterpret_cast<void*>(SDL_GL_GetProcAddress(name));
+}
 constexpr float kTwoPi = 6.28318530717958647692f;
 
 // Generates 48kHz test beat PCM frames so desktop users can preview KissFFT reactivity via hotkey [M]
@@ -1089,6 +1228,14 @@ int main(int argc, char* argv[]) {
     return 1;
   }
   SDL_GL_SetSwapInterval(1);
+
+  if (!cssub_gl::Load(SdlGetProcBridge, nullptr)) {
+    std::cerr << "Failed to resolve OpenGL ES 3.0 entry points via SDL_GL_GetProcAddress.\\n";
+    SDL_GL_DestroyContext(glCtx);
+    SDL_DestroyWindow(window);
+    SDL_Quit();
+    return 1;
+  }
 
   std::string csSubPath = "assets/demo.cssub";
   std::string svgPath = "assets/overlay.svg";
@@ -1189,7 +1336,8 @@ int main(int argc, char* argv[]) {
 `,
     },
     {
-      path: 'src/text/TextPipeline.hpp',
+      path: '01-core-glsl-renderer/src/text/TextPipeline.hpp',
+      module: 'core',
       language: 'cpp',
       summary: 'Multi-font FriBidi + HarfBuzz + FreeType glyph shaping, BiDi visual reordering, and 8px SDF atlas header.',
       content: `#pragma once
@@ -1261,7 +1409,8 @@ private:
 `,
     },
     {
-      path: 'src/text/TextPipeline.cpp',
+      path: '01-core-glsl-renderer/src/text/TextPipeline.cpp',
+      module: 'core',
       language: 'cpp',
       summary: 'Implements multi-font FreeType/HarfBuzz caching, FriBidi V-to-L syllable mapping, and 8px Euclidean SDF packing.',
       content: `#include "text/TextPipeline.hpp"
@@ -1579,7 +1728,8 @@ const AtlasGlyph* TextPipeline::GetOrRasterizeGlyph(
 `,
     },
     {
-      path: 'src/parser/CssSubParser.hpp',
+      path: '01-core-glsl-renderer/src/parser/CssSubParser.hpp',
+      module: 'core',
       language: 'cpp',
       summary: 'HTML-like .cssub subtitle AST definitions and parser interface synced with web studio.',
       content: `#pragma once
@@ -1608,6 +1758,21 @@ struct StyleRule {
   std::optional<float> layer;
   std::optional<float> x;
   std::optional<float> y;
+
+  // CSS 3D transform state (synced with web transform3d.ts)
+  bool hasTransform3d = false;
+  float perspectivePx = 0.0f;
+  float rotateXDeg = 0.0f;
+  float rotateYDeg = 0.0f;
+  float rotateZDeg = 0.0f;
+  float translateXPx = 0.0f;
+  float translateYPx = 0.0f;
+  float translateZPx = 0.0f;
+  float scaleX = 1.0f;
+  float scaleY = 1.0f;
+  bool hasTransformOrigin = false;
+  float transformOriginX = 0.5f;
+  float transformOriginY = 0.5f;
 
   // CSS-driven SVG element rules
   std::string svgShape;
@@ -1693,7 +1858,8 @@ public:
 `,
     },
     {
-      path: 'src/parser/CssSubParser.cpp',
+      path: '01-core-glsl-renderer/src/parser/CssSubParser.cpp',
+      module: 'core',
       language: 'cpp',
       summary: 'Parses <doctype csSub>, explicit <body>/<span>/<svg>/<styles> tags, CSS SVG shape rules, layer ordering, and whitespace-attaching syllables.',
       content: `#include "parser/CssSubParser.hpp"
@@ -2363,6 +2529,7 @@ static void ApplyCssProperty(StyleRule& rule, const std::string& k, std::string 
     std::string cleanEff = ToLowerCopy(StripOuterQuotes(v));
     if (cleanEff == "wipe-glow" || cleanEff == "kinetic-wave" || cleanEff == "elastic-pop" ||
         cleanEff == "chromatic-split" || cleanEff == "bauhaus-slide" ||
+        cleanEff == "tilt-crawl" || cleanEff == "flip-3d" || cleanEff == "carousel-3d" ||
         cleanEff == "svg-rotate" || cleanEff == "svg-swing") {
       rule.effect = cleanEff;
     } else {
@@ -2372,6 +2539,107 @@ static void ApplyCssProperty(StyleRule& rule, const std::string& k, std::string 
     rule.effectIntensity = std::clamp(ParseFloatSafe(v, rule.effectIntensity), 0.0f, 3.0f);
   } else if (k == "effect-speed") {
     rule.effectSpeed = std::clamp(ParseFloatSafe(v, rule.effectSpeed), 0.1f, 4.0f);
+  } else if (k == "transform") {
+    std::string lower = ToLowerCopy(TrimCopy(v));
+    if (lower == "none") {
+      rule.hasTransform3d = false;
+      rule.perspectivePx = 0.0f;
+      rule.rotateXDeg = 0.0f;
+      rule.rotateYDeg = 0.0f;
+      rule.rotateZDeg = 0.0f;
+      rule.translateXPx = 0.0f;
+      rule.translateYPx = 0.0f;
+      rule.translateZPx = 0.0f;
+      rule.scaleX = 1.0f;
+      rule.scaleY = 1.0f;
+    } else {
+      auto parseAngle = [](const std::string& raw) -> float {
+        std::string s = ToLowerCopy(TrimCopy(raw));
+        float val = ParseFloatSafe(s, 0.0f);
+        if (s.find("turn") != std::string::npos) return val * 360.0f;
+        if (s.find("rad") != std::string::npos) return val * 57.2957795f;
+        return val;
+      };
+      auto parseLen = [](const std::string& raw, float vw, float vh, float fontPx) -> float {
+        std::string s = ToLowerCopy(TrimCopy(raw));
+        float val = ParseFloatSafe(s, 0.0f);
+        if (s.find("vw") != std::string::npos) return (val / 100.0f) * vw;
+        if (s.find("vh") != std::string::npos) return (val / 100.0f) * vh;
+        if (s.find("em") != std::string::npos) return val * fontPx;
+        return val;
+      };
+      size_t pos = 0;
+      while (pos < lower.size()) {
+        size_t lp = lower.find('(', pos);
+        if (lp == std::string::npos) break;
+        size_t rp = lower.find(')', lp + 1);
+        if (rp == std::string::npos) break;
+        std::string fn = TrimCopy(lower.substr(pos, lp - pos));
+        size_t ws = fn.find_last_of(" \\t");
+        if (ws != std::string::npos) fn = fn.substr(ws + 1);
+        std::string argsStr = lower.substr(lp + 1, rp - lp - 1);
+        std::vector<std::string> args;
+        std::stringstream ass(argsStr);
+        std::string part;
+        while (std::getline(ass, part, ',')) args.push_back(TrimCopy(part));
+        if (fn == "perspective" && !args.empty()) {
+          rule.perspectivePx = std::max(0.0f, parseLen(args[0], 1920.0f, 1080.0f, rule.fontSize));
+          rule.hasTransform3d = true;
+        } else if (fn == "rotatex" && !args.empty()) {
+          rule.rotateXDeg = parseAngle(args[0]);
+          rule.hasTransform3d = true;
+        } else if (fn == "rotatey" && !args.empty()) {
+          rule.rotateYDeg = parseAngle(args[0]);
+          rule.hasTransform3d = true;
+        } else if ((fn == "rotatez" || fn == "rotate") && !args.empty()) {
+          rule.rotateZDeg = parseAngle(args[0]);
+          rule.hasTransform3d = true;
+        } else if (fn == "translatex" && !args.empty()) {
+          rule.translateXPx = parseLen(args[0], 1920.0f, 1080.0f, rule.fontSize);
+          rule.hasTransform3d = true;
+        } else if (fn == "translatey" && !args.empty()) {
+          rule.translateYPx = parseLen(args[0], 1920.0f, 1080.0f, rule.fontSize);
+          rule.hasTransform3d = true;
+        } else if (fn == "translatez" && !args.empty()) {
+          rule.translateZPx = parseLen(args[0], 1920.0f, 1080.0f, rule.fontSize);
+          rule.hasTransform3d = true;
+        } else if (fn == "translate3d" && args.size() >= 3) {
+          rule.translateXPx = parseLen(args[0], 1920.0f, 1080.0f, rule.fontSize);
+          rule.translateYPx = parseLen(args[1], 1920.0f, 1080.0f, rule.fontSize);
+          rule.translateZPx = parseLen(args[2], 1920.0f, 1080.0f, rule.fontSize);
+          rule.hasTransform3d = true;
+        } else if (fn == "scale" && !args.empty()) {
+          rule.scaleX = ParseFloatSafe(args[0], 1.0f);
+          rule.scaleY = args.size() >= 2 ? ParseFloatSafe(args[1], rule.scaleX) : rule.scaleX;
+          rule.hasTransform3d = true;
+        } else if (fn == "scalex" && !args.empty()) {
+          rule.scaleX = ParseFloatSafe(args[0], 1.0f);
+          rule.hasTransform3d = true;
+        } else if (fn == "scaley" && !args.empty()) {
+          rule.scaleY = ParseFloatSafe(args[0], 1.0f);
+          rule.hasTransform3d = true;
+        }
+        pos = rp + 1;
+      }
+    }
+  } else if (k == "transform-origin") {
+    std::string lower = ToLowerCopy(TrimCopy(v));
+    std::istringstream ss(lower);
+    std::string tok;
+    std::vector<std::string> toks;
+    while (ss >> tok) toks.push_back(tok);
+    if (!toks.empty()) {
+      auto parseOrig = [](const std::string& t, float fallback) -> float {
+        if (t == "left" || t == "top") return 0.0f;
+        if (t == "center") return 0.5f;
+        if (t == "right" || t == "bottom") return 1.0f;
+        if (!t.empty() && t.back() == '%') return std::clamp(ParseFloatSafe(t, fallback * 100.0f) / 100.0f, -1.0f, 2.0f);
+        return fallback;
+      };
+      rule.transformOriginX = parseOrig(toks[0], 0.5f);
+      rule.transformOriginY = toks.size() >= 2 ? parseOrig(toks[1], 0.5f) : 0.5f;
+      rule.hasTransformOrigin = true;
+    }
   } else if (k == "align") {
     if (v == "left" || v == "center" || v == "right") rule.align = v;
   } else if (k == "bottom-margin") {
@@ -2813,6 +3081,21 @@ bool CssSubParser::SaveToFile(const std::string& path, const CssSubDocument& doc
 
     if (r.layer.has_value()) out << "  layer: " << *r.layer << ";\\n";
 
+    if (r.hasTransform3d) {
+      out << "  transform:";
+      if (r.perspectivePx > 0.0f) out << " perspective(" << r.perspectivePx << "px)";
+      if (r.translateXPx != 0.0f || r.translateYPx != 0.0f || r.translateZPx != 0.0f) {
+        out << " translate3d(" << r.translateXPx << "px, " << r.translateYPx << "px, " << r.translateZPx << "px)";
+      }
+      if (r.rotateXDeg != 0.0f) out << " rotateX(" << r.rotateXDeg << "deg)";
+      if (r.rotateYDeg != 0.0f) out << " rotateY(" << r.rotateYDeg << "deg)";
+      if (r.rotateZDeg != 0.0f) out << " rotateZ(" << r.rotateZDeg << "deg)";
+      if (r.scaleX != 1.0f || r.scaleY != 1.0f) out << " scale(" << r.scaleX << ", " << r.scaleY << ")";
+      out << ";\\n";
+    }
+    if (r.hasTransformOrigin) {
+      out << "  transform-origin: " << (r.transformOriginX * 100.0f) << "% " << (r.transformOriginY * 100.0f) << "%;\\n";
+    }
     if (isBody || r.effect != body.effect) out << "  effect: " << r.effect << ";\\n";
     if (isBody || r.effectIntensity != body.effectIntensity) out << "  effect-intensity: " << r.effectIntensity << ";\\n";
     if (isBody || r.effectSpeed != body.effectSpeed) out << "  effect-speed: " << r.effectSpeed << ";\\n";
@@ -2827,11 +3110,12 @@ bool CssSubParser::SaveToFile(const std::string& path, const CssSubDocument& doc
 `,
     },
     {
-      path: 'src/render/ShaderProgram.hpp',
+      path: '01-core-glsl-renderer/src/render/ShaderProgram.hpp',
+      module: 'core',
       language: 'cpp',
-      summary: 'OpenGL ES 3.0 shader compiler, linker, and hot-reload helper.',
+      summary: 'Host-agnostic OpenGL ES 3.0 shader compiler, linker, and hot-reload helper.',
       content: `#pragma once
-#include <SDL3/SDL_opengles2.h>
+#include "render/GlLoader.hpp"
 #include <string>
 
 class ShaderProgram {
@@ -2848,7 +3132,8 @@ private:
 `,
     },
     {
-      path: 'src/render/ShaderProgram.cpp',
+      path: '01-core-glsl-renderer/src/render/ShaderProgram.cpp',
+      module: 'core',
       language: 'cpp',
       summary: 'Compiles and links GLSL ES 3.00 shaders with compiler log diagnostics.',
       content: `#include "render/ShaderProgram.hpp"
@@ -2914,9 +3199,10 @@ void ShaderProgram::Destroy() {
 `,
     },
     {
-      path: 'src/render/SubtitleRenderer.hpp',
+      path: '01-core-glsl-renderer/src/render/SubtitleRenderer.hpp',
+      module: 'core',
       language: 'cpp',
-      summary: 'Instanced OpenGL ES 3.0 3-pass subtitle, ThorVG overlay, and audio-reactive backdrop renderer.',
+      summary: 'Instanced OpenGL ES 3.0 3-pass subtitle, ThorVG overlay, and composite-mode renderer.',
       content: `#pragma once
 #include <cstdint>
 #include <string>
@@ -2949,6 +3235,8 @@ public:
   bool ReloadShaders();
   void SetDebugTestBackdrop(bool enabled) { debugTestBackdrop_ = enabled; }
   bool DebugTestBackdrop() const { return debugTestBackdrop_; }
+  void SetCompositeOverExisting(bool enabled) { compositeOverExisting_ = enabled; }
+  bool CompositeOverExisting() const { return compositeOverExisting_; }
   void RenderTestBackdrop(int width, int height, double timeMs, int pattern,
                           const AudioBands& audioBands = AudioBands{});
   void RenderFrame(int width, int height, double timeMs, int pattern,
@@ -2962,6 +3250,7 @@ private:
   static constexpr size_t kMaxInstances = 2048;
 
   bool debugTestBackdrop_ = true;
+  bool compositeOverExisting_ = false;
   ShaderProgram backdropProg_;
   ShaderProgram overlayProg_;
   ShaderProgram glyphProg_;
@@ -2978,9 +3267,10 @@ private:
 `,
     },
     {
-      path: 'src/render/SubtitleRenderer.cpp',
+      path: '01-core-glsl-renderer/src/render/SubtitleRenderer.cpp',
+      module: 'core',
       language: 'cpp',
-      summary: 'Executes OpenGL ES 3.0 rendering with unified layer z-index sorting across ThorVG overlays, CSS <svg> cues (svg-rotate / svg-swing), and SDF karaoke text.',
+      summary: 'Executes OpenGL ES 3.0 rendering with 18-float 3D vertex stride parity (a_skew, a_rot3d), u_cueTransform matrix, composite mode, and SDF karaoke text.',
       content: `#include "render/SubtitleRenderer.hpp"
 #include <algorithm>
 #include <array>
@@ -3001,7 +3291,97 @@ struct GlyphAnimState {
   float glowIntensity = 0.0f;
   float alpha = 1.0f;
   float chromaSplit = 0.0f;
+  float rotX = 0.0f;
+  float rotY = 0.0f;
+  float tz = 0.0f;
 };
+
+struct Transform3DState {
+  float perspectivePx = 0.0f;
+  float rotateXDeg = 0.0f;
+  float rotateYDeg = 0.0f;
+  float rotateZDeg = 0.0f;
+  float translateXPx = 0.0f;
+  float translateYPx = 0.0f;
+  float translateZPx = 0.0f;
+  float scaleX = 1.0f;
+  float scaleY = 1.0f;
+};
+
+std::array<float, 16> BuildCueTransformMatrix(
+    int width,
+    int height,
+    float originPxX,
+    float originPxY,
+    const Transform3DState& st,
+    float resScale) {
+  const float W = std::max(1.0f, static_cast<float>(width));
+  const float H = std::max(1.0f, static_cast<float>(height));
+  constexpr float kDegToRad = kPi / 180.0f;
+  const float rx = st.rotateXDeg * kDegToRad;
+  const float ry = st.rotateYDeg * kDegToRad;
+  const float rz = st.rotateZDeg * kDegToRad;
+  const float tx = st.translateXPx * resScale;
+  const float ty = st.translateYPx * resScale;
+  const float tz = st.translateZPx * resScale;
+  const float rawP = st.perspectivePx * resScale;
+  const float invD = (rawP > 1.0f) ? (1.0f / rawP) : 0.0f;
+
+  const float cx = std::cos(rx), sxr = std::sin(rx);
+  const float cy = std::cos(ry), syr = std::sin(ry);
+  const float cz = std::cos(rz), szr = std::sin(rz);
+
+  const float r00 = cz * cy;
+  const float r01 = cz * syr * sxr - szr * cx;
+  const float r02 = cz * syr * cx + szr * sxr;
+  const float r10 = szr * cy;
+  const float r11 = szr * syr * sxr + cz * cx;
+  const float r12 = szr * syr * cx - cz * sxr;
+  const float r20 = -syr;
+  const float r21 = cy * sxr;
+  const float r22 = cy * cx;
+
+  const float a00 = r00 * st.scaleX, a01 = r01 * st.scaleY, a02 = r02;
+  const float a10 = r10 * st.scaleX, a11 = r11 * st.scaleY, a12 = r12;
+  const float a20 = r20 * st.scaleX, a21 = r21 * st.scaleY, a22 = r22;
+
+  const float bx = tx - (a00 * originPxX + a01 * originPxY);
+  const float by = ty - (a10 * originPxX + a11 * originPxY);
+  const float bz = tz - (a20 * originPxX + a21 * originPxY);
+
+  const float ndcScaleX = 2.0f / W;
+  const float ndcScaleY = -2.0f / H;
+  const float ndcOx = ndcScaleX * originPxX - 1.0f;
+  const float ndcOy = ndcScaleY * originPxY + 1.0f;
+
+  const float w0 = -invD * a20;
+  const float w1 = -invD * a21;
+  const float w2 = -invD * a22;
+  const float w3 = 1.0f - invD * bz;
+
+  const float m00 = ndcOx * w0 + ndcScaleX * a00;
+  const float m01 = ndcOx * w1 + ndcScaleX * a01;
+  const float m02 = ndcOx * w2 + ndcScaleX * a02;
+  const float m03 = ndcOx * w3 + ndcScaleX * bx;
+
+  const float m10 = ndcOy * w0 + ndcScaleY * a10;
+  const float m11 = ndcOy * w1 + ndcScaleY * a11;
+  const float m12 = ndcOy * w2 + ndcScaleY * a12;
+  const float m13 = ndcOy * w3 + ndcScaleY * by;
+
+  const float zScale = -invD * 0.25f;
+  const float m20 = zScale * a20;
+  const float m21 = zScale * a21;
+  const float m22 = zScale * a22;
+  const float m23 = zScale * bz;
+
+  return {
+    m00, m10, m20, w0,
+    m01, m11, m21, w1,
+    m02, m12, m22, w2,
+    m03, m13, m23, w3
+  };
+}
 
 struct SvgEffectState {
   float rotationRad = 0.0f;
@@ -3087,8 +3467,21 @@ GlyphAnimState EvaluateGlyphAnim(
     out.dy = -4.0f * pulse * intensity;
     out.alpha *= slide;
     out.glowIntensity = pulse * 0.75f * intensity;
+  } else if (effect == "flip-3d") {
+    float safeSpeed = std::clamp(speed, 0.1f, 4.0f);
+    float stagger = std::min(0.65f, static_cast<float>(glyphIdx) * 0.032f / safeSpeed);
+    float localDur = std::max(0.18f, 0.34f / safeSpeed);
+    float enter = std::clamp((timeSec - lineStartSec - stagger) / localDur, 0.0f, 1.0f);
+    float eased = 1.0f - std::pow(1.0f - Smoothstep01(enter), 2.0f);
+    float angle = -(1.0f - eased) * (kPi * 0.5f) * intensity;
+    out.rotX = angle + std::sin(kProg * kPi) * 0.14f * intensity;
+    out.rotY = (1.0f - eased) * 0.18f * intensity * std::sin(static_cast<float>(glyphIdx) * 1.1f);
+    out.tz = std::sin(eased * kPi) * 26.0f * intensity + pulse * 14.0f * intensity;
+    out.dy = -6.0f * pulse * intensity;
+    out.alpha *= std::clamp(enter * 1.6f, 0.0f, 1.0f);
+    out.glowIntensity = pulse * 0.90f * intensity;
   } else {
-    // wipe-glow
+    // wipe-glow (also baseline for cue-plane 3D presets tilt-crawl / carousel-3d)
     out.dy = -3.0f * pulse * intensity;
     out.scale = 1.0f + 0.08f * pulse * intensity;
   }
@@ -3167,9 +3560,9 @@ bool SubtitleRenderer::Init(const std::string& bVert, const std::string& bFrag,
 
   glGenBuffers(1, &instanceVbo_);
   glBindBuffer(GL_ARRAY_BUFFER, instanceVbo_);
-  glBufferData(GL_ARRAY_BUFFER, kMaxInstances * 14 * sizeof(float), nullptr, GL_DYNAMIC_DRAW);
+  glBufferData(GL_ARRAY_BUFFER, kMaxInstances * 18 * sizeof(float), nullptr, GL_DYNAMIC_DRAW);
 
-  constexpr GLsizei stride = 14 * sizeof(float);
+  constexpr GLsizei stride = 18 * sizeof(float);
   glEnableVertexAttribArray(1);
   glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, stride, (void*)0);
   glVertexAttribDivisor(1, 1);
@@ -3182,6 +3575,12 @@ bool SubtitleRenderer::Init(const std::string& bVert, const std::string& bFrag,
   glEnableVertexAttribArray(4);
   glVertexAttribPointer(4, 2, GL_FLOAT, GL_FALSE, stride, (void*)48);
   glVertexAttribDivisor(4, 1);
+  glEnableVertexAttribArray(5);
+  glVertexAttribPointer(5, 1, GL_FLOAT, GL_FALSE, stride, (void*)56);
+  glVertexAttribDivisor(5, 1);
+  glEnableVertexAttribArray(6);
+  glVertexAttribPointer(6, 3, GL_FLOAT, GL_FALSE, stride, (void*)60);
+  glVertexAttribDivisor(6, 1);
 
   // Shared quad VAO for CSS-driven <svg> cues
   glGenVertexArrays(1, &svgQuadVao_);
@@ -3229,10 +3628,10 @@ void SubtitleRenderer::RenderFrame(int width, int height, double timeMs, int pat
   glDisable(GL_DEPTH_TEST);
   glDisable(GL_BLEND);
 
-  // Pass 1: Procedural Test Backdrop (disable when compositing over decoded video)
+  // Pass 1: Procedural Test Backdrop (skip clear when compositing over decoded video)
   if (debugTestBackdrop_) {
     RenderTestBackdrop(width, height, timeMs, pattern, audioBands);
-  } else {
+  } else if (!compositeOverExisting_) {
     glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
     glClear(GL_COLOR_BUFFER_BIT);
   }
@@ -3389,12 +3788,13 @@ void SubtitleRenderer::RenderFrame(int width, int height, double timeMs, int pat
     float rawBaselineY = height - (style.bottomMargin + item.stackIdx * (style.fontSize * 1.35f)) * resScale;
     float baselineY = std::clamp(rawBaselineY, minBaselineY, std::max(minBaselineY, height - 16.0f * resScale));
 
+    const float lineStartX = cursorX;
     const float lineStartSec = static_cast<float>(cue.startMs) / 1000.0f;
     const float lineEndSec = static_cast<float>(cue.endMs) / 1000.0f;
 
     std::vector<float> instances;
-    instances.reserve(std::min(shaped.size(), kMaxInstances) * 14);
-    for (size_t i = 0; i < shaped.size() && (instances.size() / 14) < kMaxInstances; ++i) {
+    instances.reserve(std::min(shaped.size(), kMaxInstances) * 18);
+    for (size_t i = 0; i < shaped.size() && (instances.size() / 18) < kMaxInstances; ++i) {
       const auto& sg = shaped[i];
       const AtlasGlyph* g = pipeline.GetOrRasterizeGlyph(
         style.fontFamily, sg.glyphId, 64, sg.isMissingGlyph
@@ -3413,7 +3813,8 @@ void SubtitleRenderer::RenderFrame(int width, int height, double timeMs, int pat
           x, y, g->width * scale, g->height * scale,
           g->u0, g->v0, g->u1, g->v1,
           anim.karaokeProgress, anim.glowIntensity, anim.alpha, anim.chromaSplit,
-          anim.rot, anim.scale
+          anim.rot, anim.scale, 0.0f,
+          anim.rotX, anim.rotY, anim.tz * resScale * fitScale
         });
       }
       cursorX += sg.xAdvance * resScale * fitScale;
@@ -3435,6 +3836,45 @@ void SubtitleRenderer::RenderFrame(int width, int height, double timeMs, int pat
       glBufferSubData(GL_ARRAY_BUFFER, 0, instances.size() * sizeof(float), instances.data());
 
       GLuint pid = glyphProg_.Id();
+      Transform3DState cue3d{};
+      if (style.hasTransform3d) {
+        cue3d.perspectivePx = style.perspectivePx;
+        cue3d.rotateXDeg = style.rotateXDeg;
+        cue3d.rotateYDeg = style.rotateYDeg;
+        cue3d.rotateZDeg = style.rotateZDeg;
+        cue3d.translateXPx = style.translateXPx;
+        cue3d.translateYPx = style.translateYPx;
+        cue3d.translateZPx = style.translateZPx;
+        cue3d.scaleX = style.scaleX;
+        cue3d.scaleY = style.scaleY;
+      }
+      const float cueDurSec = std::max(0.1f, lineEndSec - lineStartSec);
+      const float cueProg = std::clamp((timeSec - lineStartSec) / cueDurSec, 0.0f, 1.0f);
+      const float safeInt = std::clamp(style.effectIntensity, 0.0f, 3.0f);
+      const float safeSpd = std::clamp(style.effectSpeed, 0.1f, 4.0f);
+      if (style.effect == "tilt-crawl") {
+        const float crawlSpan = 1080.0f * 0.42f * safeInt;
+        cue3d.perspectivePx = cue3d.perspectivePx > 0.0f ? std::min(cue3d.perspectivePx, 702.0f) : 702.0f;
+        cue3d.rotateXDeg += 28.0f * safeInt;
+        cue3d.translateYPx += (0.45f - cueProg) * crawlSpan * 2.0f;
+        cue3d.scaleX *= (1.05f - cueProg * 0.25f * safeInt);
+        cue3d.scaleY *= (1.05f - cueProg * 0.25f * safeInt);
+      } else if (style.effect == "carousel-3d") {
+        cue3d.perspectivePx = cue3d.perspectivePx > 0.0f ? std::min(cue3d.perspectivePx, 864.0f) : 864.0f;
+        cue3d.rotateYDeg += std::sin(timeSec * 2.1f * safeSpd) * 32.0f * safeInt;
+        cue3d.rotateXDeg += std::cos(timeSec * 1.4f * safeSpd) * 6.0f * safeInt;
+      }
+      const float tOrigX = style.hasTransformOrigin ? style.transformOriginX : 0.5f;
+      const float tOrigY = style.hasTransformOrigin ? style.transformOriginY : 0.5f;
+      const float pivotPxX = lineStartX + totalW * tOrigX;
+      const float lineTopY = baselineY - style.fontSize * resScale * fitScale * 0.72f;
+      const float pivotPxY = lineTopY + style.fontSize * resScale * fitScale * 0.85f * tOrigY;
+      auto cueMat = BuildCueTransformMatrix(width, height, pivotPxX, pivotPxY, cue3d, resScale);
+      GLint uCueTransformLoc = glGetUniformLocation(pid, "u_cueTransform");
+      if (uCueTransformLoc >= 0) {
+        glUniformMatrix4fv(uCueTransformLoc, 1, GL_FALSE, cueMat.data());
+      }
+
       glUniform2f(glGetUniformLocation(pid, "u_resolution"), (float)width, (float)height);
       glUniform1i(glGetUniformLocation(pid, "u_atlas"), 0);
       float invAtlas = 1.0f / static_cast<float>(pipeline.AtlasSize());
@@ -3458,7 +3898,7 @@ void SubtitleRenderer::RenderFrame(int width, int height, double timeMs, int pat
                   audioBands.bass, audioBands.mid, audioBands.treble, audioBands.rms);
       glUniform1f(glGetUniformLocation(pid, "u_time"), timeSec);
 
-      glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, static_cast<GLsizei>(instances.size() / 14));
+      glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, static_cast<GLsizei>(instances.size() / 18));
     }
   }
 
@@ -3483,9 +3923,10 @@ void SubtitleRenderer::Shutdown() {
 `,
     },
     {
-      path: 'src/ui/SeekbarEditor.hpp',
+      path: '01-core-glsl-renderer/viewer/SeekbarEditor.hpp',
+      module: 'core',
       language: 'cpp',
-      summary: 'SDL3 interactive dual-scope seekbar, 20% backdrop hover GUI bar, audio/SVG hotkeys, and cue controls.',
+      summary: 'Optional SDL3 interactive dual-scope seekbar, 20% backdrop hover GUI bar, audio/SVG hotkeys, and cue controls.',
       content: `#pragma once
 #include <SDL3/SDL.h>
 #include <string>
@@ -3528,10 +3969,11 @@ private:
 `,
     },
     {
-      path: 'src/ui/SeekbarEditor.cpp',
+      path: '01-core-glsl-renderer/viewer/SeekbarEditor.cpp',
+      module: 'core',
       language: 'cpp',
       summary: 'Handles hover-activated 20% backdrop GUI seekbar, zoomed cue HUD strip, audio/SVG toggles, and studio hotkeys.',
-      content: `#include "ui/SeekbarEditor.hpp"
+      content: `#include "SeekbarEditor.hpp"
 #include <algorithm>
 #include <utility>
 
@@ -3851,56 +4293,67 @@ void SeekbarEditor::RenderOverlayHud(int width, int height) {
 }
 `,
     },
+    ...generateLibmpvExportFiles(),
+    ...generateVlcPluginExportFiles(),
     {
       path: 'shaders/backdrop.vert',
+      module: 'shared',
       language: 'glsl',
       summary: 'Shared GLSL ES 3.00 fullscreen triangle-strip vertex shader for test backdrops.',
       content: BACKDROP_VERT_SRC,
     },
     {
       path: 'shaders/backdrop.frag',
+      module: 'shared',
       language: 'glsl',
       summary: 'Shared GLSL ES 3.00 procedural test patterns with u_audioBands reactivity.',
       content: BACKDROP_FRAG_SRC,
     },
     {
       path: 'shaders/overlay.vert',
+      module: 'shared',
       language: 'glsl',
       summary: 'Shared GLSL ES 3.00 vector overlay quad vertex shader positioned in canvas pixels.',
       content: OVERLAY_VERT_SRC,
     },
     {
       path: 'shaders/overlay.frag',
+      module: 'shared',
       language: 'glsl',
       summary: 'Shared GLSL ES 3.00 premultiplied RGBA8 vector overlay fragment shader.',
       content: OVERLAY_FRAG_SRC,
     },
     {
       path: 'shaders/glyph.vert',
+      module: 'shared',
       language: 'glsl',
-      summary: 'Shared GLSL ES 3.00 instanced quad vertex shader with per-glyph rotation and scale.',
+      summary: 'Shared GLSL ES 3.00 instanced quad vertex shader with per-glyph rotation, scale, and italic skew.',
       content: GLYPH_VERT_SRC,
     },
     {
       path: 'shaders/glyph.frag',
+      module: 'shared',
       language: 'glsl',
       summary: 'Active GLSL ES 3.00 SDF glyph fragment shader including u_audioBands and u_time.',
       content: activeGlyphFragSrc,
     },
     {
       path: 'assets/demo.cssub',
+      module: 'shared',
       language: 'cssub',
       summary: 'Current CSS-like subtitle script from your active csSub studio session.',
       content: activeCssSubSource,
     },
     {
       path: 'assets/overlay.svg',
+      module: 'shared',
       language: 'svg',
       summary: 'Active SVG vector overlay artwork rasterized by ThorVG in C++ and Canvas2D in WebGL2.',
       content: vectorOverlay.svgSource,
     },
     {
-      path: 'tests/CssSubTests.cpp',
+      path: '01-core-glsl-renderer/tests/CssSubTests.cpp',
+      module: 'core',
       language: 'cpp',
       summary: 'Headless CTest suite verifying parser resilience, timing clamps, layer sorting, SVG fallbacks, and complex-script slicing.',
       content: `#include "parser/CssSubParser.hpp"
@@ -4083,7 +4536,7 @@ export async function downloadCppSourceZip(
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = 'csSub-SDL3-Windows.zip';
+  a.download = 'csSub-MediaPlayer-Export.zip';
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);

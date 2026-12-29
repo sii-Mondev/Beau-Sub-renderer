@@ -133,13 +133,14 @@ export const GRAMMAR_PRESETS: GrammarPreset[] = [
       field('value', choice($.quoted_string, $.attr_unquoted)),
     ),
 
-    cue_text: $ => /(?!\\s*(?:time|ruby|(?:syll?ab(?:le|el|l)?s?|sylb?|sylla|syllble|sllable)(?:[-_]*(?:times?|tim|tme|tiem|t))?)\\s*=)[^\\r\\n<]+/i,
+    cue_text: $ => /(?!\\s*(?:time|ruby|format|(?:syll?ab(?:le|el|l)?s?|sylb?|sylla|syllble|sllable)(?:[-_]*(?:times?|tim|tme|tiem|t))?)\\s*=)[^\\r\\n<]+/i,
 
     cue_property: $ => choice(
       $.time_property,
       $.syllabletime_property,
       $.syllable_property,
       $.ruby_property,
+      $.format_property,
     ),
 
     svg_property: $ => choice(
@@ -165,7 +166,7 @@ export const GRAMMAR_PRESETS: GrammarPreset[] = [
 
     _syllable_key: $ => /(?:syll?ab(?:le|el|l)?s?|sylb?|sylla|syllble|sllable)/i,
     _syllable_time_key: $ => /(?:syll?ab(?:le|el|l)?s?|sylb?|sylla|sllable)[-_]*(?:times?|tim|tme|tiem|t)/i,
-    ignored_syllable_token: $ => /(?!\\s*(?:time|ruby|layer|z-index|[A-Za-z_-]+)\\s*=)[^\\s<]+/i,
+    ignored_syllable_token: $ => /(?!\\s*(?:time|ruby|format|layer|z-index|[A-Za-z_-]+)\\s*=)[^\\s<]+/i,
 
     syllable_property: $ => seq(
       $._syllable_key,
@@ -185,7 +186,15 @@ export const GRAMMAR_PRESETS: GrammarPreset[] = [
       repeat1(field('annotation', $.ruby_annotation)),
     ),
 
-    ruby_annotation: $ => /(?!\\s*(?:time|ruby|(?:syll?ab(?:le|el|l)?s?|sylb?|sylla|syllble|sllable)(?:[-_]*(?:times?|tim|tme|tiem|t))?)\\s*=)[^\\s<]+/i,
+    ruby_annotation: $ => /(?!\\s*(?:time|ruby|format|(?:syll?ab(?:le|el|l)?s?|sylb?|sylla|syllble|sllable)(?:[-_]*(?:times?|tim|tme|tiem|t))?)\\s*=)[^\\s<]+/i,
+
+    format_property: $ => seq(
+      token(/[fF][oO][rR][mM][aA][tT]/),
+      '=',
+      repeat1(field('entry', $.format_token)),
+    ),
+
+    format_token: $ => /[1-9]\\d*:[biusBIUS]+/,
 
     styles_block: $ => seq(
       '<styles>',
@@ -1057,6 +1066,53 @@ Vertical Writing Class & Optional Furigana Ruby Property
           annotation: (ruby_annotation)
           annotation: (ruby_annotation)
           annotation: (ruby_annotation))))))
+
+================================================================================
+Per-Word Formatting Property (Bold, Italic, Underline, Strikethrough)
+================================================================================
+<body>
+<span id="cue#001" class="protagonist">Oh no! im late for school
+  time = 00:05.00, 2.500
+  syllable = 2 3 2 4 3 6
+  syllabletime = 0.2 0.3 0.25 0.2 0.3 0.4
+  format = 2:i 4:bu
+</span>
+</body>
+--------------------------------------------------------------------------------
+(source_file
+  (body_block
+    (cue_span
+      (attribute
+        name: (identifier)
+        value: (quoted_string))
+      (attribute
+        name: (identifier)
+        value: (quoted_string))
+      text: (cue_text)
+      (cue_property
+        (time_property
+          start: (timestamp)
+          duration: (number)))
+      (cue_property
+        (syllable_property
+          count: (integer)
+          count: (integer)
+          count: (integer)
+          count: (integer)
+          count: (integer)
+          count: (integer)))
+      (cue_property
+        (syllabletime_property
+          duration: (number)
+          duration: (number)
+          duration: (number)
+          duration: (number)
+          duration: (number)
+          duration: (number)))
+      (cue_property
+        (format_property
+          entry: (format_token)
+          entry: (format_token))))))
 
 ================================================================================
 Unclosed Span Tag Expects Error

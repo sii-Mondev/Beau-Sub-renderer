@@ -42,6 +42,9 @@ export interface WasmAnimResult {
   glowIntensity: number;
   alpha: number;
   chromaSplit: number;
+  rotX?: number;
+  rotY?: number;
+  tz?: number;
 }
 
 export interface LoadedFontLike {
@@ -66,14 +69,67 @@ const FONT_PATHS: Record<BundledFontFamily, string> = {
   'JetBrainsMono-Bold': '/fonts/JetBrainsMono-Bold.ttf',
 };
 
+const BUILTIN_WASM_EFFECTS = new Set<EffectId>([
+  'wipe-glow',
+  'kinetic-wave',
+  'elastic-pop',
+  'chromatic-split',
+  'bauhaus-slide',
+]);
+
 const EFFECT_MAP: Record<EffectId, number> = {
   'wipe-glow': 0,
   'kinetic-wave': 1,
   'elastic-pop': 2,
   'chromatic-split': 3,
   'bauhaus-slide': 4,
+  'tilt-crawl': 5,
+  'flip-3d': 6,
+  'carousel-3d': 7,
   'svg-rotate': 0,
   'svg-swing': 0,
+  fade: 0,
+  'font-size-change': 0,
+  'font-kerning': 0,
+  'scroll-up': 0,
+  'scroll-down': 0,
+  'rotate-in': 0,
+  'tilt-bounce': 0,
+  'font-size-bounce-in': 0,
+  'fade-in': 0,
+  'fade-out': 0,
+  'fade-in-out': 0,
+  'slide-in-left': 0,
+  'slide-in-right': 0,
+  'bounce-in': 0,
+  'slow-zoom-in': 0,
+  'slow-zoom-out': 0,
+  'tv-close': 0,
+  typewriter: 0,
+  'typewriter-highlight': 0,
+  'word-by-word': 0,
+  karaoke: 0,
+  'fancy-karaoke': 0,
+  'smooth-fill': 0,
+  'word-pop': 0,
+  'single-word-pop': 0,
+  'highlight-box': 0,
+  'bold-captions': 0,
+  'blur-in-words': 0,
+  'scramble-reveal': 0,
+  'word-spacing': 0,
+  'audio-text-pulse': 0,
+  'rainbow-pulse': 0,
+  wave: 1,
+  'wave-blue': 1,
+  glitch: 3,
+  'neon-burst': 0,
+  'rolling-captions': 0,
+  'word-flip-3d': 6,
+  'cinematic-title': 0,
+  'lower-third': 4,
+  'star-wars-scroll': 5,
+  'end-credits-scroll': 0,
 };
 
 function clamp01(v: number): number {
@@ -148,8 +204,150 @@ export function evaluateGlyphAnimationFallback(
     out.dy = -4.0 * pulse * safeIntensity;
     out.alpha *= slide;
     out.glowIntensity = pulse * 0.75 * safeIntensity;
+  } else if (effect === 'flip-3d' || effect === 'word-flip-3d') {
+    // Staggered per-glyph 3D pitch flip-in with depth lift and karaoke bounce
+    const stagger = Math.min(0.65, (glyphIdx * 0.032) / safeSpeed);
+    const localDur = Math.max(0.18, 0.34 / safeSpeed);
+    const enter = clamp01((t - lineStartSec - stagger) / localDur);
+    const eased = 1.0 - Math.pow(1.0 - smoothstep01(enter), 2.0);
+    const angle = -(1.0 - eased) * (Math.PI * 0.5) * safeIntensity;
+    out.rotX = angle + Math.sin(kProg * Math.PI) * 0.14 * safeIntensity;
+    out.rotY = (1.0 - eased) * 0.18 * safeIntensity * Math.sin(glyphIdx * 1.1);
+    out.tz = Math.sin(eased * Math.PI) * 26.0 * safeIntensity + pulse * 14.0 * safeIntensity;
+    out.dy = -6.0 * pulse * safeIntensity;
+    out.alpha *= Math.max(0.0, Math.min(1.0, enter * 1.6));
+    out.glowIntensity = pulse * 0.9 * safeIntensity;
+  } else if (effect === 'fade' || effect === 'fade-in-out') {
+    const dur = Math.max(0.1, lineEndSec - lineStartSec);
+    const p = clamp01((t - lineStartSec) / dur);
+    const edge = effect === 'fade' ? 0.1 : 0.15;
+    out.alpha = p < edge ? p / edge : p > 1 - edge ? (1 - p) / edge : 1;
+  } else if (effect === 'fade-in') {
+    const dur = Math.max(0.1, lineEndSec - lineStartSec);
+    out.alpha = clamp01((t - lineStartSec) / dur);
+  } else if (effect === 'fade-out') {
+    const dur = Math.max(0.1, lineEndSec - lineStartSec);
+    out.alpha = 1 - clamp01((t - lineStartSec) / dur);
+  } else if (effect === 'tv-close') {
+    const dur = Math.max(0.1, lineEndSec - lineStartSec);
+    const p = clamp01((t - lineStartSec) / dur);
+    out.alpha = p < 0.7 ? 1 : clamp01(1 - (p - 0.7) / 0.3);
+  } else if (effect === 'rolling-captions' || effect === 'cinematic-title') {
+    const dur = Math.max(0.1, lineEndSec - lineStartSec);
+    const p = clamp01(((t - lineStartSec) / dur) * 2.2 * safeSpeed);
+    out.alpha = smoothstep01(p);
+    if (effect === 'cinematic-title') {
+      const centerShift = glyphIdx - 6;
+      out.dx = centerShift * (1 - smoothstep01(p)) * 12 * safeIntensity;
+      out.glowIntensity = (1 - p) * 0.65 * safeIntensity;
+    }
+  } else if (effect === 'font-kerning' || effect === 'word-spacing') {
+    const dur = Math.max(0.1, lineEndSec - lineStartSec);
+    const p = clamp01((t - lineStartSec) / dur);
+    const spread = effect === 'font-kerning' ? p * 4.5 : (1 - smoothstep01(Math.min(1, p * 1.8))) * 14;
+    out.dx = (glyphIdx - 5) * spread * safeIntensity;
+  } else if (effect === 'typewriter' || effect === 'typewriter-highlight') {
+    const dur = Math.max(0.1, lineEndSec - lineStartSec);
+    const revealTime = lineStartSec + Math.min(dur * 0.85, glyphIdx * (0.045 / safeSpeed));
+    const shown = t >= revealTime;
+    out.alpha = shown ? 1 : 0;
+    if (effect === 'typewriter-highlight' && shown) {
+      const dt = t - revealTime;
+      out.glowIntensity = Math.max(0, 1 - dt / 0.25) * 1.8 * safeIntensity;
+      out.karaokeProgress = dt < 0.35 ? 1 : kProg;
+    }
+  } else if (effect === 'word-by-word') {
+    const stagger = Math.min(0.9, (glyphIdx * 0.03) / safeSpeed);
+    const enter = clamp01((t - lineStartSec - stagger) / 0.22);
+    const eased = smoothstep01(enter);
+    out.alpha = eased;
+    out.dy = (1 - eased) * 22 * safeIntensity;
+  } else if (effect === 'karaoke' || effect === 'fancy-karaoke' || effect === 'smooth-fill') {
+    out.karaokeProgress = effect === 'smooth-fill' ? smoothstep01(kProg) : kProg;
+    out.dy = effect === 'fancy-karaoke' ? -8 * pulse * safeIntensity : -2 * pulse * safeIntensity;
+    out.scale = effect === 'fancy-karaoke' ? 1 + 0.14 * pulse * safeIntensity : 1 + 0.04 * pulse;
+    out.glowIntensity = (effect === 'fancy-karaoke' ? 1.35 : 0.75) * pulse * safeIntensity;
+  } else if (effect === 'word-pop' || effect === 'single-word-pop') {
+    const s = effect === 'single-word-pop' ? kProg : clamp01((t - sylStartSec) / Math.max(0.14, 0.28 / safeSpeed));
+    let sc = 1;
+    if (s < 0.65) sc = 0.35 + (1.25 - 0.35) * (s / 0.65);
+    else sc = 1.25 + (1.0 - 1.25) * ((s - 0.65) / 0.35);
+    out.scale = 1 + (sc - 1) * safeIntensity;
+    out.glowIntensity = pulse * 1.0 * safeIntensity;
+    if (effect === 'word-pop') out.alpha *= clamp01(s * 3.0);
+  } else if (effect === 'highlight-box') {
+    out.scale = 1 + 0.08 * pulse * safeIntensity;
+    out.glowIntensity = (0.4 + 1.4 * pulse) * safeIntensity;
+    out.karaokeProgress = kProg > 0.05 && kProg < 0.95 ? 1 : kProg;
+  } else if (effect === 'bold-captions') {
+    out.scale = 1.06 + 0.05 * pulse * safeIntensity;
+    out.glowIntensity = 0.35 * safeIntensity;
+  } else if (effect === 'blur-in-words') {
+    const stagger = Math.min(0.75, (glyphIdx * 0.025) / safeSpeed);
+    const enter = clamp01((t - lineStartSec - stagger) / 0.26);
+    const eased = smoothstep01(enter);
+    out.alpha = eased;
+    out.scale = 0.65 + 0.42 * eased;
+    out.glowIntensity = (1 - eased) * 1.6 * safeIntensity;
+  } else if (effect === 'scramble-reveal') {
+    const dur = Math.max(0.1, lineEndSec - lineStartSec);
+    const p = clamp01(((t - lineStartSec) / dur) * 2.2 * safeSpeed);
+    const stepP = Math.floor(p * 8) / 8;
+    const jitter = (1 - stepP) * Math.sin(glyphIdx * 7.3 + stepP * 29.0);
+    out.dx = jitter * 12 * safeIntensity;
+    out.dy = (1 - stepP) * Math.cos(glyphIdx * 4.1) * 5 * safeIntensity;
+    out.alpha = 0.35 + 0.65 * stepP;
+    out.chromaSplit = (1 - stepP) * 5.0 * safeIntensity;
+  } else if (effect === 'rainbow-pulse') {
+    const phase = t * 5.0 * safeSpeed + glyphIdx * 0.35;
+    out.glowIntensity = (0.8 + 0.6 * Math.sin(phase)) * safeIntensity;
+    out.chromaSplit = (2.0 + 3.0 * Math.abs(Math.sin(phase))) * safeIntensity;
+    out.dy = Math.sin(phase) * 3.0 * safeIntensity;
+  } else if (effect === 'wave' || effect === 'wave-blue') {
+    const phase = t * 5.2 * safeSpeed - glyphIdx * 0.42;
+    const amp = effect === 'wave-blue' ? 7.0 : 11.0;
+    out.dy = Math.sin(phase) * amp * safeIntensity;
+    out.scale = 1.0 + 0.1 * Math.max(0, Math.sin(phase)) * safeIntensity;
+    out.glowIntensity = (effect === 'wave-blue' ? 1.15 : 0.7) * safeIntensity;
+  } else if (effect === 'glitch') {
+    const tick = Math.floor(t * 14 * safeSpeed);
+    const active = tick % 3 !== 0;
+    const sign = (tick + glyphIdx) % 2 === 0 ? 1 : -1;
+    out.dx = active ? sign * 5.5 * safeIntensity : 0;
+    out.chromaSplit = active ? 8.5 * safeIntensity : 0.5;
+    out.glowIntensity = active ? 1.2 * safeIntensity : 0.2;
+  } else if (effect === 'neon-burst') {
+    const enter = clamp01((t - lineStartSec) / 0.35);
+    out.scale = 0.7 + 0.3 * smoothstep01(enter);
+    out.alpha = Math.min(1, enter * 2.5);
+    out.glowIntensity = (enter < 0.4 ? (enter / 0.4) * 2.4 : 1.0 + (1 - enter) * 1.4) * safeIntensity;
+  } else if (effect === 'audio-text-pulse') {
+    const beat = 0.5 + 0.5 * Math.sin(t * 8.5 * safeSpeed);
+    out.scale = 1.0 + 0.12 * beat * safeIntensity;
+    out.glowIntensity = (0.4 + 1.1 * beat) * safeIntensity;
+  } else if (
+    effect === 'tilt-crawl' ||
+    effect === 'carousel-3d' ||
+    effect === 'rotate-in' ||
+    effect === 'tilt-bounce' ||
+    effect === 'scroll-up' ||
+    effect === 'scroll-down' ||
+    effect === 'slide-in-left' ||
+    effect === 'slide-in-right' ||
+    effect === 'bounce-in' ||
+    effect === 'slow-zoom-in' ||
+    effect === 'slow-zoom-out' ||
+    effect === 'font-size-change' ||
+    effect === 'font-size-bounce-in' ||
+    effect === 'lower-third' ||
+    effect === 'star-wars-scroll' ||
+    effect === 'end-credits-scroll'
+  ) {
+    // Cue-plane matrix handles motion/scale/3D rotation; keep glyphs cleanly settled
+    out.alpha = effect === 'star-wars-scroll' ? clamp01((t - lineStartSec) / 0.4) * fadeOut : fadeIn * fadeOut;
+    out.glowIntensity = pulse * 0.55 * safeIntensity;
   } else {
-    // Baseline wipe-glow (also used when an unsupported effect is specified)
+    // Baseline wipe-glow
     out.dy = -3.0 * pulse * safeIntensity;
     out.scale = 1.0 + 0.08 * pulse * safeIntensity;
   }
@@ -849,7 +1047,7 @@ export class WasmTextPipeline {
     intensity: number,
     speed: number
   ): WasmAnimResult {
-    if (!this.computeGlyphFn || !this.animMemF32) {
+    if (!this.computeGlyphFn || !this.animMemF32 || !BUILTIN_WASM_EFFECTS.has(effect)) {
       return evaluateGlyphAnimationFallback(
         timeSec,
         glyphIdx,

@@ -8,11 +8,13 @@ import {
   RotateCcw,
   Upload,
 } from 'lucide-react';
+import { DEFAULT_PREVIEW_3D } from '../engine/transform3d';
 import { SHADER_PRESETS } from '../shaders/glslShaders';
 import { HotkeyLegendPanel } from './HotkeysReferenceView';
 import type {
   AudioBandLevels,
   AudioSourceMode,
+  Preview3DParams,
   ShaderUniformParams,
 } from '../types/subtitle';
 
@@ -256,6 +258,170 @@ export const ShaderLabView: React.FC<ShaderLabViewProps> = ({
               />
             </label>
           </div>
+        </section>
+
+        <section className="border border-[#18181B] bg-[#FFFFFF] p-4">
+          {(() => {
+            const p3d: Preview3DParams = uniformParams.preview3d ?? DEFAULT_PREVIEW_3D;
+            const updatePreview3d = (patch: Partial<Preview3DParams>) => {
+              onChangeUniforms({
+                ...uniformParams,
+                preview3d: { ...p3d, ...patch },
+              });
+            };
+            return (
+              <>
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-[#D1CBC0] pb-2">
+                  <h2 className="font-display text-sm font-semibold text-[#141413]">
+                    3D Perspective Preview
+                  </h2>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => updatePreview3d({ ...DEFAULT_PREVIEW_3D })}
+                      className={`px-2 py-0.5 text-[11px] font-medium whitespace-nowrap shrink-0 border transition-colors ${
+                        p3d.perspectivePx === 0 &&
+                        p3d.rotateXDeg === 0 &&
+                        p3d.rotateYDeg === 0 &&
+                        p3d.rotateZDeg === 0
+                          ? 'border-[#141413] bg-[#141413] text-[#F4F2ED]'
+                          : 'border-[#D1CBC0] bg-[#F4F2ED] text-[#57534E] hover:text-[#141413]'
+                      }`}
+                    >
+                      Flat
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updatePreview3d({
+                          perspectivePx: 650,
+                          rotateXDeg: 28,
+                          rotateYDeg: 0,
+                          rotateZDeg: 0,
+                        })
+                      }
+                      className="border border-[#D1CBC0] bg-[#F4F2ED] px-2 py-0.5 text-[11px] font-medium text-[#57534E] hover:text-[#141413] whitespace-nowrap shrink-0"
+                    >
+                      Crawl Tilt
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updatePreview3d({
+                          perspectivePx: 750,
+                          rotateXDeg: 10,
+                          rotateYDeg: -26,
+                          rotateZDeg: 0,
+                        })
+                      }
+                      className="border border-[#D1CBC0] bg-[#F4F2ED] px-2 py-0.5 text-[11px] font-medium text-[#57534E] hover:text-[#141413] whitespace-nowrap shrink-0"
+                    >
+                      Hero Yaw
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => updatePreview3d({ ...DEFAULT_PREVIEW_3D })}
+                      className="ml-1 flex items-center gap-1 text-xs font-medium text-[#57534E] hover:text-[#141413] whitespace-nowrap shrink-0"
+                    >
+                      <RotateCcw className="h-3 w-3" />
+                      <span>Reset</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <label className="space-y-1.5">
+                    <div className="flex justify-between text-xs">
+                      <span className="font-medium text-[#141413]">Perspective</span>
+                      <span className="font-mono text-[#57534E] tabular-nums">
+                        {p3d.perspectivePx === 0 ? 'Off' : `${Math.round(p3d.perspectivePx)}px`}
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={1600}
+                      step={25}
+                      value={p3d.perspectivePx}
+                      onChange={(e) => {
+                        const val = parseFloat(e.target.value);
+                        updatePreview3d({
+                          perspectivePx: val > 0 && val < 300 ? 300 : val,
+                        });
+                      }}
+                      className="w-full accent-[#141413]"
+                    />
+                  </label>
+
+                  <label className="space-y-1.5">
+                    <div className="flex justify-between text-xs">
+                      <span className="font-medium text-[#141413]">Pitch X</span>
+                      <span className="font-mono text-[#57534E] tabular-nums">
+                        {p3d.rotateXDeg.toFixed(0)}°
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={-75}
+                      max={75}
+                      step={1}
+                      value={p3d.rotateXDeg}
+                      onChange={(e) =>
+                        updatePreview3d({
+                          rotateXDeg: parseFloat(e.target.value),
+                          perspectivePx: p3d.perspectivePx > 0 ? p3d.perspectivePx : 800,
+                        })
+                      }
+                      className="w-full accent-[#D9381E]"
+                    />
+                  </label>
+
+                  <label className="space-y-1.5">
+                    <div className="flex justify-between text-xs">
+                      <span className="font-medium text-[#141413]">Yaw Y</span>
+                      <span className="font-mono text-[#57534E] tabular-nums">
+                        {p3d.rotateYDeg.toFixed(0)}°
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={-75}
+                      max={75}
+                      step={1}
+                      value={p3d.rotateYDeg}
+                      onChange={(e) =>
+                        updatePreview3d({
+                          rotateYDeg: parseFloat(e.target.value),
+                          perspectivePx: p3d.perspectivePx > 0 ? p3d.perspectivePx : 800,
+                        })
+                      }
+                      className="w-full accent-[#1D4ED8]"
+                    />
+                  </label>
+
+                  <label className="space-y-1.5">
+                    <div className="flex justify-between text-xs">
+                      <span className="font-medium text-[#141413]">Roll Z</span>
+                      <span className="font-mono text-[#57534E] tabular-nums">
+                        {p3d.rotateZDeg.toFixed(0)}°
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={-45}
+                      max={45}
+                      step={1}
+                      value={p3d.rotateZDeg}
+                      onChange={(e) =>
+                        updatePreview3d({ rotateZDeg: parseFloat(e.target.value) })
+                      }
+                      className="w-full accent-[#D97706]"
+                    />
+                  </label>
+                </div>
+              </>
+            );
+          })()}
         </section>
 
         <HotkeyLegendPanel />

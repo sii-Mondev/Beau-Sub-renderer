@@ -1,8 +1,14 @@
-import { evaluateKeyframePosition } from '../parser/csSubParser';
+import {
+  evaluateKeyframePosition,
+  getWordCharRanges,
+  getWordFormatMap,
+  type WordCharRange,
+} from '../parser/csSubParser';
 import type {
   KeyframeStop,
   StyleRule,
   SubtitleCue,
+  WordFormatFlags,
   WritingMode,
 } from '../types/subtitle';
 
@@ -324,3 +330,65 @@ export function computeHorizontalRubyPlacements(params: {
 
   return out;
 }
+
+export interface CueCharFormatLookup {
+  wordRanges: WordCharRange[];
+  /** 1-based word index for each codepoint in `cue.rawText` (0 for whitespace) */
+  wordIndexByChar: number[];
+  /** Word formatting flags indexed by codepoint in `cue.rawText` */
+  flagsByChar: Array<WordFormatFlags | undefined>;
+  /** Word formatting flags map keyed by 1-based wordIndex */
+  byWordIndex: Map<number, WordFormatFlags>;
+  hasAnyFormat: boolean;
+  hasAnyBold: boolean;
+}
+
+export function buildCueCharFormatLookup(
+  cue: Pick<SubtitleCue, 'rawText' | 'syllables' | 'wordFormats'>
+): CueCharFormatLookup {
+  const byWordIndex = getWordFormatMap(cue.wordFormats);
+  const fullText =
+    cue.syllables.length > 0
+      ? cue.syllables.map((s) => s.text).join('')
+      : cue.rawText;
+  const wordRanges = getWordCharRanges(fullText);
+  const totalChars = Array.from(fullText).length;
+  const wordIndexByChar = new Array<number>(totalChars).fill(0);
+  const flagsByChar = new Array<WordFormatFlags | undefined>(totalChars);
+  let hasAnyBold = false;
+  let hasAnyFormat = false;
+
+  for (const wr of wordRanges) {
+    const flags = byWordIndex.get(wr.wordIndex);
+    if (flags) {
+      hasAnyFormat = true;
+      if (flags.bold) hasAnyBold = true;
+    }
+    for (let ci = wr.startChar; ci < wr.endChar && ci < totalChars; ci++) {
+      wordIndexByChar[ci] = wr.wordIndex;
+      if (flags) {
+        flagsByChar[ci] = flags;
+      }
+    }
+  }
+
+  return {
+    wordRanges,
+    wordIndexByChar,
+    flagsByChar,
+    byWordIndex,
+    hasAnyFormat,
+    hasAnyBold,
+  };
+}
+
+export interface WordDecorationSpan {
+  wordIndex: number;
+  start: number;
+  end: number;
+  underline: boolean;
+  strikethrough: boolean;
+  avgProgress: number;
+  avgAlpha: number;
+}
+

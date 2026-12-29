@@ -1,0 +1,37 @@
+<svg class="light-element-spell" viewBox="0 0 200 200" role="img" aria-label="Light element spell sigil">
+  <defs>
+    <clipPath id="light-spell-circle">
+      <circle cx="100" cy="100" r="92" />
+    </clipPath>
+    <radialGradient id="light-spell-core">
+      <stop offset="0" stop-color="#fffef0" />
+      <stop offset=".48" stop-color="#fff4b8" />
+      <stop offset="1" stop-color="#ffd45c" />
+    </radialGradient>
+  </defs>
+  <g class="spell-circle" clip-path="url(#light-spell-circle)">
+    <circle class="spell-orbit" cx="100" cy="100" r="88" />
+    <circle class="spell-orbit spell-orbit-inner" cx="100" cy="100" r="68" />
+    <g class="spell-axis spell-axis-1">
+      <path class="spell-stroke" d="M100 100 C112 91 119 79 119 66 C119 54 111 45 100 39 C89 45 81 54 81 66 C81 79 88 91 100 100 Z" />
+      <path class="spell-stroke spell-mirror" d="M100 100 C112 91 119 79 119 66 C119 54 111 45 100 39 C89 45 81 54 81 66 C81 79 88 91 100 100 Z" transform="translate(0 200) scale(1 -1)" />
+      <path class="spell-stroke spell-ray" d="M100 100 L100 20 M94 29 L100 20 L106 29" />
+    </g>
+    <g class="spell-axis spell-axis-2">
+      <path class="spell-stroke" d="M100 100 C112 91 119 79 119 66 C119 54 111 45 100 39 C89 45 81 54 81 66 C81 79 88 91 100 100 Z" />
+      <path class="spell-stroke spell-mirror" d="M100 100 C112 91 119 79 119 66 C119 54 111 45 100 39 C89 45 81 54 81 66 C81 79 88 91 100 100 Z" transform="translate(0 200) scale(1 -1)" />
+      <path class="spell-stroke spell-ray" d="M100 100 L100 20 M94 29 L100 20 L106 29" />
+    </g>
+    <g class="spell-axis spell-axis-3">
+      <path class="spell-stroke" d="M100 100 C112 91 119 79 119 66 C119 54 111 45 100 39 C89 45 81 54 81 66 C81 79 88 91 100 100 Z" />
+      <path class="spell-stroke spell-mirror" d="M100 100 C112 91 119 79 119 66 C119 54 111 45 100 39 C89 45 81 54 81 66 C81 79 88 91 100 100 Z" transform="translate(0 200) scale(1 -1)" />
+      <path class="spell-stroke spell-ray" d="M100 100 L100 20 M94 29 L100 20 L106 29" />
+    </g>
+    <g class="spell-axis spell-axis-4">
+      <path class="spell-stroke" d="M100 100 C112 91 119 79 119 66 C119 54 111 45 100 39 C89 45 81 54 81 66 C81 79 88 91 100 100 Z" />
+      <path class="spell-stroke spell-mirror" d="M100 100 C112 91 119 79 119 66 C119 54 111 45 100 39 C89 45 81 54 81 66 C81 79 88 91 100 100 Z" transform="translate(0 200) scale(1 -1)" />
+      <path class="spell-stroke spell-ray" d="M100 100 L100 20 M94 29 L100 20 L106 29" />
+    </g>
+    <circle class="spell-core" cx="100" cy="100" r="5" />
+  </g>
+</svg>

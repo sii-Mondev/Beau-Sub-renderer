@@ -14,6 +14,7 @@ import type {
   VectorOverlayConfig,
 } from '../types/subtitle';
 import {
+  buildCueCharFormatLookup,
   computeHorizontalRubyPlacements,
   computeVerticalCueLayout,
   resolveEffectiveWritingMode,
@@ -21,6 +22,15 @@ import {
   type RubyAnnotationPlacement,
   type SyllableSpan1D,
 } from './cueLayout';
+import {
+  buildCueTransformMatrix,
+  composeTransform3DWithPreview,
+  evaluateCue3DEffect,
+  hasActive3DTransform,
+  mergeTransform3D,
+  projectPointWithMatrix,
+  type Transform3DState,
+} from './transform3d';
 import {
   evaluateGlyphAnimationFallback,
   type WasmTextPipeline,
@@ -308,6 +318,76 @@ export class Canvas2DFallbackRenderer {
 
       const shaped = pipeline.hasLoadedFonts() ? pipeline.shapeCue(cue, style) : [];
       const writingMode = resolveEffectiveWritingMode(cue, style);
+      const fmtLookup = buildCueCharFormatLookup(cue);
+      const kfEval3d = evaluateKeyframePosition(timeMs, cue.startMs, cue.endMs, style, keyframes);
+      const preset3d = evaluateCue3DEffect(
+        timeMs,
+        cue.startMs,
+        cue.endMs,
+        style.effect,
+        style.effectIntensity,
+        style.effectSpeed,
+        1080
+      );
+      let baseCue3d: Transform3DState | undefined = kfEval3d?.transform3d ?? style.transform3d;
+      if (preset3d) {
+        baseCue3d = baseCue3d ? mergeTransform3D(baseCue3d, preset3d) : preset3d;
+      }
+      const combined3d = composeTransform3DWithPreview(baseCue3d, undefined);
+      const applyCue3DAffine = (pivotX: number, pivotY: number) => {
+        if (!hasActive3DTransform(combined3d)) return;
+        const mat = buildCueTransformMatrix(width, height, pivotX, pivotY, combined3d, resScale);
+        const proj = projectPointWithMatrix(mat, width, height, pivotX, pivotY, 0);
+        const rx = ((combined3d.rotateXDeg ?? 0) * Math.PI) / 180;
+        const ry = ((combined3d.rotateYDeg ?? 0) * Math.PI) / 180;
+        const rz = ((combined3d.rotateZDeg ?? 0) * Math.PI) / 180;
+        const pScale = Math.max(0.25, Math.min(2.6, proj.scale));
+        const sx = (combined3d.scaleX ?? 1) * Math.cos(ry) * pScale;
+        const sy = (combined3d.scaleY ?? 1) * Math.cos(rx) * pScale;
+        ctx.translate(proj.x, proj.y);
+        if (Math.abs(rz) > 1e-4) ctx.rotate(rz);
+        ctx.scale(Math.abs(sx) < 0.04 ? (sx < 0 ? -0.04 : 0.04) : sx, Math.abs(sy) < 0.04 ? (sy < 0 ? -0.04 : 0.04) : sy);
+        ctx.translate(-pivotX, -pivotY);
+      };
+      const resolveFontDecl = (
+        sizePx: number,
+        bold?: boolean,
+        italic?: boolean
+      ): string => {
+        const fontStyle = italic ? 'italic ' : '';
+        const weight = bold ? '700' : fmtLookup.hasAnyBold ? '400' : '700';
+        return `${fontStyle}${weight} ${sizePx}px ${cssFontFamily}`;
+      };
+      const drawHorizontalDeco = (
+        x0: number,
+        x1: number,
+        y: number,
+        fontPx: number,
+        underline: boolean,
+        strikethrough: boolean,
+        fillCol: string,
+        strokeCol: string,
+        alpha: number,
+        fitScale: number
+      ) => {
+        const spanW = x1 - x0;
+        if (spanW <= 0 || (!underline && !strikethrough)) return;
+        const lineH = Math.max(1.5, fontPx * 0.068);
+        const olPad = style.outlineWidth > 0 ? Math.max(1, style.outlineWidth * 0.6 * resScale * fitScale) : 0;
+        const paintBar = (barY: number) => {
+          ctx.save();
+          ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
+          if (olPad > 0) {
+            ctx.fillStyle = strokeCol;
+            ctx.fillRect(x0 - olPad * 0.5, barY - lineH * 0.5 - olPad * 0.5, spanW + olPad, lineH + olPad);
+          }
+          ctx.fillStyle = fillCol;
+          ctx.fillRect(x0, barY - lineH * 0.5, spanW, lineH);
+          ctx.restore();
+        };
+        if (underline) paintBar(y + fontPx * 0.14);
+        if (strikethrough) paintBar(y - fontPx * 0.30);
+      };
 
       const drawRubyAnnotations2D = (
         rubies: RubyAnnotationPlacement[],
@@ -444,11 +524,29 @@ export class Canvas2DFallbackRenderer {
         if (vLayout.blurPx > 0) {
           ctx.filter = `blur(${(vLayout.blurPx * resScale).toFixed(2)}px)`;
         }
+        const vOrig = style.transformOrigin ?? [0.5, 0.5];
+        let vMinY = height;
+        let vMaxY = 0;
+        for (const off of vLayout.itemOffsets) {
+          if (!off) continue;
+          vMinY = Math.min(vMinY, off.centerY - off.stepY * 0.5);
+          vMaxY = Math.max(vMaxY, off.centerY + off.stepY * 0.5);
+        }
+        applyCue3DAffine(
+          vLayout.columnCenterX + (vOrig[0] - 0.5) * vLayout.cellW,
+          vMaxY > vMinY ? vMinY + (vMaxY - vMinY) * vOrig[1] : height * 0.5
+        );
 
+        const vWordBounds = new Map<
+          number,
+          { startY: number; endY: number; alpha: number; progress: number; underline: boolean; strikethrough: boolean }
+        >();
         for (let i = 0; i < fallbackChars.length; i++) {
           const fc = fallbackChars[i];
           const off = vLayout.itemOffsets[i];
           if (!off || fc.isWhitespace) continue;
+          const charFlags = fmtLookup.flagsByChar[i];
+          const wordIdx = fmtLookup.wordIndexByChar[i];
           const anim = pipeline.hasLoadedFonts()
             ? pipeline.evaluateGlyphAnimationWasm(
                 timeSec,
@@ -474,13 +572,18 @@ export class Canvas2DFallbackRenderer {
                 style.effectSpeed
               );
           ctx.save();
+          ctx.font = resolveFontDecl(scaledFontPx * fitScale, charFlags?.bold, charFlags?.italic);
           ctx.globalAlpha = Math.max(0, Math.min(1, anim.alpha * vLayout.opacity));
           ctx.translate(
             off.centerX + anim.dx * resScale * fitScale,
             off.centerY + anim.dy * resScale * fitScale
           );
           if (anim.rot + off.rotRad !== 0) ctx.rotate(anim.rot + off.rotRad);
-          if (anim.scale !== 1) ctx.scale(anim.scale, anim.scale);
+          const flipY = anim.rotX ? Math.max(0.05, Math.abs(Math.cos(anim.rotX))) : 1;
+          const flipX = anim.rotY ? Math.max(0.05, Math.abs(Math.cos(anim.rotY))) : 1;
+          if (anim.scale !== 1 || flipX !== 1 || flipY !== 1) {
+            ctx.scale(anim.scale * flipX, anim.scale * flipY);
+          }
 
           if (fc.isMissingGlyph) {
             const boxS = Math.max(10, scaledFontPx * fitScale * 0.72);
@@ -502,7 +605,43 @@ export class Canvas2DFallbackRenderer {
             ctx.fillText(fc.textChar, 0, 0);
           }
           ctx.restore();
+          if (wordIdx > 0 && (charFlags?.underline || charFlags?.strikethrough)) {
+            const prev = vWordBounds.get(wordIdx);
+            const y0 = off.centerY - off.stepY * 0.46;
+            const y1 = off.centerY + off.stepY * 0.46;
+            if (!prev) {
+              vWordBounds.set(wordIdx, {
+                startY: y0,
+                endY: y1,
+                alpha: anim.alpha * vLayout.opacity,
+                progress: anim.karaokeProgress,
+                underline: Boolean(charFlags.underline),
+                strikethrough: Boolean(charFlags.strikethrough),
+              });
+            } else {
+              prev.startY = Math.min(prev.startY, y0);
+              prev.endY = Math.max(prev.endY, y1);
+              prev.progress = Math.max(prev.progress, anim.karaokeProgress);
+            }
+          }
           totalRendered++;
+        }
+
+        if (vWordBounds.size > 0) {
+          const lineW = Math.max(1.5, scaledFontPx * fitScale * 0.068);
+          for (const vb of vWordBounds.values()) {
+            const col = rgbaCss(vb.progress > 0.45 ? style.karaokeColor : style.color);
+            ctx.save();
+            ctx.globalAlpha = Math.max(0, Math.min(1, vb.alpha));
+            ctx.fillStyle = col;
+            if (vb.underline) {
+              ctx.fillRect(vLayout.columnCenterX + vLayout.cellW * 0.44 - lineW * 0.5, vb.startY, lineW, vb.endY - vb.startY);
+            }
+            if (vb.strikethrough) {
+              ctx.fillRect(vLayout.columnCenterX - lineW * 0.5, vb.startY, lineW, vb.endY - vb.startY);
+            }
+            ctx.restore();
+          }
         }
 
         if (vLayout.rubyPlacements.length > 0) {
@@ -535,10 +674,21 @@ export class Canvas2DFallbackRenderer {
         if (kfBlurPx > 0) {
           ctx.filter = `blur(${(kfBlurPx * resScale).toFixed(2)}px)`;
         }
+        const hOrig = style.transformOrigin ?? [0.5, 0.5];
+        applyCue3DAffine(
+          placed.cursorX + totalWidth * hOrig[0],
+          baselineY - scaledFontPx * fitScale * 0.72 + scaledFontPx * fitScale * 0.85 * hOrig[1]
+        );
         const sylSpans: SyllableSpan1D[] = [];
+        const hWordDeco = new Map<
+          number,
+          { start: number; end: number; alpha: number; progress: number; underline: boolean; strikethrough: boolean }
+        >();
 
         for (let i = 0; i < shaped.length; i++) {
           const sg = shaped[i];
+          const charFlags = fmtLookup.flagsByChar[sg.charIndexInLine];
+          const wordIdx = fmtLookup.wordIndexByChar[sg.charIndexInLine];
           const anim = pipeline.evaluateGlyphAnimationWasm(
             timeSec,
             i,
@@ -563,10 +713,15 @@ export class Canvas2DFallbackRenderer {
               end: cursorX + adv,
             });
             ctx.save();
+            ctx.font = resolveFontDecl(scaledFontPx * fitScale, charFlags?.bold, charFlags?.italic);
             ctx.globalAlpha = Math.max(0, Math.min(1, anim.alpha * kfAlpha));
             ctx.translate(gx, gy);
             if (anim.rot !== 0) ctx.rotate(anim.rot);
-            if (anim.scale !== 1) ctx.scale(anim.scale, anim.scale);
+            const flipY = anim.rotX ? Math.max(0.05, Math.abs(Math.cos(anim.rotX))) : 1;
+            const flipX = anim.rotY ? Math.max(0.05, Math.abs(Math.cos(anim.rotY))) : 1;
+            if (anim.scale !== 1 || flipX !== 1 || flipY !== 1) {
+              ctx.scale(anim.scale * flipX, anim.scale * flipY);
+            }
 
             if (sg.isMissingGlyph) {
               const boxW = Math.max(10, adv * 0.78);
@@ -592,10 +747,46 @@ export class Canvas2DFallbackRenderer {
               }
             }
             ctx.restore();
+            if (wordIdx > 0 && (charFlags?.underline || charFlags?.strikethrough)) {
+              const prev = hWordDeco.get(wordIdx);
+              if (!prev) {
+                hWordDeco.set(wordIdx, {
+                  start: cursorX,
+                  end: cursorX + adv,
+                  alpha: anim.alpha * kfAlpha,
+                  progress: anim.karaokeProgress,
+                  underline: Boolean(charFlags.underline),
+                  strikethrough: Boolean(charFlags.strikethrough),
+                });
+              } else {
+                prev.start = Math.min(prev.start, cursorX);
+                prev.end = Math.max(prev.end, cursorX + adv);
+                prev.progress = Math.max(prev.progress, anim.karaokeProgress);
+              }
+            }
             totalRendered++;
           }
 
           cursorX += adv;
+        }
+
+        if (hWordDeco.size > 0) {
+          const strokeCol = rgbaCss(style.outlineColor);
+          for (const wd of hWordDeco.values()) {
+            const fillCol = rgbaCss(wd.progress > 0.45 ? style.karaokeColor : style.color);
+            drawHorizontalDeco(
+              wd.start,
+              wd.end,
+              baselineY,
+              scaledFontPx * fitScale,
+              wd.underline,
+              wd.strikethrough,
+              fillCol,
+              strokeCol,
+              wd.alpha,
+              fitScale
+            );
+          }
         }
 
         const rubies = computeHorizontalRubyPlacements({
@@ -643,9 +834,15 @@ export class Canvas2DFallbackRenderer {
         if (kfBlurPx > 0) {
           ctx.filter = `blur(${(kfBlurPx * resScale).toFixed(2)}px)`;
         }
+        const fOrig = style.transformOrigin ?? [0.5, 0.5];
+        applyCue3DAffine(
+          placed.cursorX + totalWidth * fOrig[0],
+          baselineY - scaledFontPx * fitScale * 0.72 + scaledFontPx * fitScale * 0.85 * fOrig[1]
+        );
         const sylSpans: SyllableSpan1D[] = [];
 
         const cueStartSec = cue.startMs / 1000;
+        let charOffset = 0;
         for (let sIdx = 0; sIdx < segments.length; sIdx++) {
           const seg = segments[sIdx];
           const sylStartSec = cueStartSec + seg.relStartMs / 1000;
@@ -662,33 +859,91 @@ export class Canvas2DFallbackRenderer {
             style.effectSpeed
           );
 
-          const segW =
-            typeof ctx.measureText === 'function'
-              ? ctx.measureText(seg.text).width
-              : seg.text.length * scaledFontPx * fitScale * 0.55;
+          const segStartX = cursorX;
+          if (fmtLookup.hasAnyFormat) {
+            const parts = seg.text.split(/(\s+)/).filter((p) => p.length > 0);
+            const strokeCol = rgbaCss(style.outlineColor);
+            const fillCol = rgbaCss(
+              anim.karaokeProgress > 0.45 ? style.karaokeColor : style.color
+            );
+            const drawY = baselineY + anim.dy * resScale * fitScale;
+            for (const part of parts) {
+              const partChars = Array.from(part);
+              const isWs = /^\s+$/.test(part);
+              const flags = isWs ? undefined : fmtLookup.flagsByChar[charOffset];
+              const fontDecl = resolveFontDecl(
+                scaledFontPx * fitScale,
+                flags?.bold,
+                flags?.italic
+              );
+              ctx.font = fontDecl;
+              const partW =
+                typeof ctx.measureText === 'function'
+                  ? ctx.measureText(part).width
+                  : partChars.length * scaledFontPx * fitScale * 0.55;
+              if (!isWs) {
+                ctx.save();
+                ctx.font = fontDecl;
+                ctx.globalAlpha = Math.max(0, Math.min(1, anim.alpha * kfAlpha));
+                if (style.outlineWidth > 0) {
+                  ctx.strokeStyle = strokeCol;
+                  ctx.lineWidth = Math.max(1, style.outlineWidth * 1.6 * resScale * fitScale);
+                  ctx.lineJoin = 'round';
+                  ctx.strokeText(part, cursorX, drawY);
+                }
+                ctx.fillStyle = fillCol;
+                ctx.fillText(part, cursorX, drawY);
+                ctx.restore();
+                if (flags?.underline || flags?.strikethrough) {
+                  drawHorizontalDeco(
+                    cursorX,
+                    cursorX + partW,
+                    drawY,
+                    scaledFontPx * fitScale,
+                    Boolean(flags.underline),
+                    Boolean(flags.strikethrough),
+                    fillCol,
+                    strokeCol,
+                    anim.alpha * kfAlpha,
+                    fitScale
+                  );
+                }
+                totalRendered += partChars.length;
+              }
+              cursorX += partW;
+              charOffset += partChars.length;
+            }
+          } else {
+            const segW =
+              typeof ctx.measureText === 'function'
+                ? ctx.measureText(seg.text).width
+                : seg.text.length * scaledFontPx * fitScale * 0.55;
+
+            ctx.save();
+            ctx.globalAlpha = Math.max(0, Math.min(1, anim.alpha * kfAlpha));
+            if (style.outlineWidth > 0) {
+              ctx.strokeStyle = rgbaCss(style.outlineColor);
+              ctx.lineWidth = Math.max(1, style.outlineWidth * 1.6 * resScale * fitScale);
+              ctx.lineJoin = 'round';
+              ctx.strokeText(seg.text, cursorX, baselineY + anim.dy * resScale * fitScale);
+            }
+            ctx.fillStyle = rgbaCss(
+              anim.karaokeProgress > 0.45 ? style.karaokeColor : style.color
+            );
+            ctx.fillText(seg.text, cursorX, baselineY + anim.dy * resScale * fitScale);
+            ctx.restore();
+
+            cursorX += segW;
+            const segChars = Array.from(seg.text);
+            charOffset += segChars.length;
+            totalRendered += segChars.filter((ch) => !/\s/.test(ch)).length;
+          }
 
           sylSpans.push({
             syllableIndex: sIdx,
-            start: cursorX,
-            end: cursorX + segW,
+            start: segStartX,
+            end: cursorX,
           });
-
-          ctx.save();
-          ctx.globalAlpha = Math.max(0, Math.min(1, anim.alpha * kfAlpha));
-          if (style.outlineWidth > 0) {
-            ctx.strokeStyle = rgbaCss(style.outlineColor);
-            ctx.lineWidth = Math.max(1, style.outlineWidth * 1.6 * resScale * fitScale);
-            ctx.lineJoin = 'round';
-            ctx.strokeText(seg.text, cursorX, baselineY + anim.dy * resScale * fitScale);
-          }
-          ctx.fillStyle = rgbaCss(
-            anim.karaokeProgress > 0.45 ? style.karaokeColor : style.color
-          );
-          ctx.fillText(seg.text, cursorX, baselineY + anim.dy * resScale * fitScale);
-          ctx.restore();
-
-          cursorX += segW;
-          totalRendered += Array.from(seg.text).filter((ch) => !/\s/.test(ch)).length;
         }
 
         const rubies = computeHorizontalRubyPlacements({

@@ -11,6 +11,7 @@ import {
   GLYPH_VERT_SRC,
   OVERLAY_FRAG_SRC,
   OVERLAY_VERT_SRC,
+  SCENE_EFFECT_FRAG_SRC,
 } from '../shaders/glslShaders';
 import type {
   AudioBandLevels,
@@ -24,6 +25,7 @@ import type {
 } from '../types/subtitle';
 import {
   RUBY_FONT_SCALE,
+  buildCueCharFormatLookup,
   computeHorizontalRubyPlacements,
   computeVerticalCueLayout,
   resolveEffectiveWritingMode,
@@ -31,6 +33,17 @@ import {
   type RubyAnnotationPlacement,
   type SyllableSpan1D,
 } from './cueLayout';
+import {
+  buildCueTransformMatrix,
+  composeTransform3DWithPreview,
+  evaluateCue3DEffect,
+  mergeTransform3D,
+  type Transform3DState,
+} from './transform3d';
+import {
+  SCENE_EFFECT_INDEX,
+  resolveActiveSceneEffect,
+} from './effectPresets';
 import type { WasmTextPipeline } from './wasmTextPipeline';
 
 const PATTERN_INDEX: Record<BackdropPattern, number> = {
@@ -230,6 +243,7 @@ interface CachedSvgTexture {
 export class WebGLSubtitleRenderer {
   private gl: WebGL2RenderingContext;
   private backdropProg: WebGLProgram | null = null;
+  private sceneProg: WebGLProgram | null = null;
   private overlayProg: WebGLProgram | null = null;
   private glyphProg: WebGLProgram | null = null;
   private emptyVao: WebGLVertexArrayObject | null = null;
@@ -243,9 +257,10 @@ export class WebGLSubtitleRenderer {
   private overlayTexWidth = 0;
   private overlayTexHeight = 0;
   private svgCueTextures = new Map<string, CachedSvgTexture>();
+  private solidColorTextures = new Map<string, WebGLTexture>();
   private uploadedAtlasVersion = -1;
   private maxInstances = 2048;
-  private instanceData = new Float32Array(2048 * 14); // 14 floats per glyph instance
+  private instanceData = new Float32Array(2048 * 18); // 18 floats per glyph instance (+a_skew, +a_rot3d)
 
   constructor(canvas: HTMLCanvasElement) {
     const gl = canvas.getContext('webgl2', {
@@ -275,6 +290,12 @@ export class WebGLSubtitleRenderer {
     }
     this.backdropProg = backdropRes.program;
 
+    const sceneRes = this.buildProgram(BACKDROP_VERT_SRC, SCENE_EFFECT_FRAG_SRC);
+    if (!sceneRes.program) {
+      return { ok: false, error: sceneRes.error };
+    }
+    this.sceneProg = sceneRes.program;
+
     const overlayRes = this.buildProgram(OVERLAY_VERT_SRC, OVERLAY_FRAG_SRC);
     if (!overlayRes.program) {
       return { ok: false, error: overlayRes.error };
@@ -301,7 +322,7 @@ export class WebGLSubtitleRenderer {
     gl.bindBuffer(gl.ARRAY_BUFFER, this.instanceBuffer);
     gl.bufferData(gl.ARRAY_BUFFER, this.instanceData.byteLength, gl.DYNAMIC_DRAW);
 
-    const stride = 14 * 4;
+    const stride = 18 * 4;
     gl.enableVertexAttribArray(1);
     gl.vertexAttribPointer(1, 4, gl.FLOAT, false, stride, 0);
     gl.vertexAttribDivisor(1, 1);
@@ -314,6 +335,12 @@ export class WebGLSubtitleRenderer {
     gl.enableVertexAttribArray(4);
     gl.vertexAttribPointer(4, 2, gl.FLOAT, false, stride, 48);
     gl.vertexAttribDivisor(4, 1);
+    gl.enableVertexAttribArray(5);
+    gl.vertexAttribPointer(5, 1, gl.FLOAT, false, stride, 56);
+    gl.vertexAttribDivisor(5, 1);
+    gl.enableVertexAttribArray(6);
+    gl.vertexAttribPointer(6, 3, gl.FLOAT, false, stride, 60);
+    gl.vertexAttribDivisor(6, 1);
 
     gl.bindVertexArray(null);
 
@@ -551,6 +578,40 @@ export class WebGLSubtitleRenderer {
     gl.bindVertexArray(null);
   }
 
+  private getOrCreateSolidColorTex(rgba: [number, number, number, number]): WebGLTexture | null {
+    const gl = this.gl;
+    if (this.isContextLost()) return null;
+    const r = Math.max(0, Math.min(255, Math.round(rgba[0] * 255)));
+    const g = Math.max(0, Math.min(255, Math.round(rgba[1] * 255)));
+    const b = Math.max(0, Math.min(255, Math.round(rgba[2] * 255)));
+    const a = Math.max(0, Math.min(255, Math.round(rgba[3] * 255)));
+    const key = `${r},${g},${b},${a}`;
+    const existing = this.solidColorTextures.get(key);
+    if (existing) return existing;
+    const tex = gl.createTexture();
+    if (!tex) return null;
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    gl.texImage2D(
+      gl.TEXTURE_2D,
+      0,
+      gl.RGBA8,
+      1,
+      1,
+      0,
+      gl.RGBA,
+      gl.UNSIGNED_BYTE,
+      new Uint8Array([r, g, b, a])
+    );
+    this.solidColorTextures.set(key, tex);
+    return tex;
+  }
+
   public renderFrame(
     width: number,
     height: number,
@@ -592,6 +653,34 @@ export class WebGLSubtitleRenderer {
 
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+
+    const activeScene = resolveActiveSceneEffect(activeCues, styles);
+    if (activeScene.effect !== 'none' && this.sceneProg) {
+      gl.useProgram(this.sceneProg);
+      gl.bindVertexArray(this.emptyVao);
+      gl.uniform2f(gl.getUniformLocation(this.sceneProg, 'u_resolution'), width, height);
+      gl.uniform1f(gl.getUniformLocation(this.sceneProg, 'u_time'), timeMs / 1000);
+      gl.uniform1i(
+        gl.getUniformLocation(this.sceneProg, 'u_sceneEffect'),
+        SCENE_EFFECT_INDEX[activeScene.effect] ?? 0
+      );
+      gl.uniform1f(
+        gl.getUniformLocation(this.sceneProg, 'u_sceneIntensity'),
+        activeScene.intensity
+      );
+      gl.uniform1f(
+        gl.getUniformLocation(this.sceneProg, 'u_sceneSpeed'),
+        activeScene.speed
+      );
+      gl.uniform4f(
+        gl.getUniformLocation(this.sceneProg, 'u_audioBands'),
+        audioBands.bass,
+        audioBands.mid,
+        audioBands.treble,
+        audioBands.rms
+      );
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    }
 
     const timeSec = timeMs / 1000;
     const resScale = height / 1080;
@@ -706,10 +795,28 @@ export class WebGLSubtitleRenderer {
 
       const scaledFontPx = style.fontSize * resScale;
       const writingMode = resolveEffectiveWritingMode(cue, style);
+      const fmtLookup = buildCueCharFormatLookup(cue);
+      const decoRects: Array<{
+        x: number;
+        y: number;
+        w: number;
+        h: number;
+        alpha: number;
+        useKaraoke: boolean;
+      }> = [];
       let count = 0;
       let cueOpacity = 1;
       let cueBlurPx = 0;
       let fitScale = 1.0;
+      let pivotPxX = width * 0.5;
+      let pivotPxY = height * 0.5;
+      const kfEval = evaluateKeyframePosition(
+        timeMs,
+        cue.startMs,
+        cue.endMs,
+        style,
+        keyframes
+      );
 
       const pushInstance = (
         x: number,
@@ -722,10 +829,14 @@ export class WebGLSubtitleRenderer {
         alpha: number,
         chromaSplit: number,
         rot: number,
-        scale: number
+        scale: number,
+        skew = 0,
+        rotX = 0,
+        rotY = 0,
+        tz = 0
       ) => {
         if (count >= this.maxInstances) return;
-        const base = count * 14;
+        const base = count * 18;
         this.instanceData[base + 0] = x;
         this.instanceData[base + 1] = y;
         this.instanceData[base + 2] = w;
@@ -740,6 +851,10 @@ export class WebGLSubtitleRenderer {
         this.instanceData[base + 11] = chromaSplit;
         this.instanceData[base + 12] = rot;
         this.instanceData[base + 13] = scale;
+        this.instanceData[base + 14] = skew;
+        this.instanceData[base + 15] = rotX;
+        this.instanceData[base + 16] = rotY;
+        this.instanceData[base + 17] = tz;
         count++;
       };
 
@@ -807,7 +922,11 @@ export class WebGLSubtitleRenderer {
                   anim.alpha * cueOpacity,
                   anim.chromaSplit * 0.6,
                   anim.rot + rotRad,
-                  anim.scale
+                  anim.scale,
+                  0,
+                  anim.rotX ?? 0,
+                  anim.rotY ?? 0,
+                  (anim.tz ?? 0) * RUBY_FONT_SCALE
                 );
               }
               ry += stepY;
@@ -845,7 +964,11 @@ export class WebGLSubtitleRenderer {
                   anim.alpha * cueOpacity,
                   anim.chromaSplit * 0.6,
                   anim.rot,
-                  anim.scale
+                  anim.scale,
+                  0,
+                  anim.rotX ?? 0,
+                  anim.rotY ?? 0,
+                  (anim.tz ?? 0) * RUBY_FONT_SCALE
                 );
               }
               rx += rsg.xAdvance * resScale;
@@ -874,12 +997,29 @@ export class WebGLSubtitleRenderer {
         fitScale = vLayout.fitScale;
         cueOpacity = vLayout.opacity;
         cueBlurPx = vLayout.blurPx;
+        const tOrig = style.transformOrigin ?? [0.5, 0.5];
+        pivotPxX = vLayout.columnCenterX + (tOrig[0] - 0.5) * vLayout.cellW;
+        let minVY = height;
+        let maxVY = 0;
+        for (const off of vLayout.itemOffsets) {
+          if (!off) continue;
+          minVY = Math.min(minVY, off.centerY - off.stepY * 0.5);
+          maxVY = Math.max(maxVY, off.centerY + off.stepY * 0.5);
+        }
+        pivotPxY = maxVY > minVY ? minVY + (maxVY - minVY) * tOrig[1] : height * 0.5;
         const glyphScale = (scaledFontPx / rasterPx) * fitScale;
 
+        const vWordDeco = new Map<
+          number,
+          { startY: number; endY: number; alpha: number; progress: number; underline: boolean; strikethrough: boolean }
+        >();
         for (let i = 0; i < shaped.length && count < this.maxInstances; i++) {
           const sg = shaped[i];
           const off = vLayout.itemOffsets[i];
           if (!off || sg.isWhitespace) continue;
+          const charFlags = fmtLookup.flagsByChar[sg.charIndexInLine];
+          const wordIdx = fmtLookup.wordIndexByChar[sg.charIndexInLine];
+          const italicSkew = charFlags?.italic ? 0.21 : 0;
           const glyph = pipeline.getOrRasterizeGlyph(
             style.fontFamily,
             sg.glyphId,
@@ -901,9 +1041,11 @@ export class WebGLSubtitleRenderer {
           );
           const w = glyph.width * glyphScale;
           const h = glyph.height * glyphScale;
+          const drawX = off.centerX - w * 0.5 + anim.dx * resScale * fitScale;
+          const drawY = off.centerY - h * 0.5 + anim.dy * resScale * fitScale;
           pushInstance(
-            off.centerX - w * 0.5 + anim.dx * resScale * fitScale,
-            off.centerY - h * 0.5 + anim.dy * resScale * fitScale,
+            drawX,
+            drawY,
             w,
             h,
             glyph,
@@ -912,8 +1054,77 @@ export class WebGLSubtitleRenderer {
             anim.alpha * cueOpacity,
             anim.chromaSplit,
             anim.rot + off.rotRad,
-            anim.scale
+            anim.scale,
+            italicSkew,
+            anim.rotX ?? 0,
+            anim.rotY ?? 0,
+            (anim.tz ?? 0) * resScale * fitScale
           );
+          if (charFlags?.bold && count < this.maxInstances) {
+            pushInstance(
+              drawX + Math.max(0.8, 1.3 * resScale * fitScale),
+              drawY,
+              w,
+              h,
+              glyph,
+              anim.karaokeProgress,
+              anim.glowIntensity,
+              anim.alpha * cueOpacity,
+              anim.chromaSplit,
+              anim.rot + off.rotRad,
+              anim.scale,
+              italicSkew,
+              anim.rotX ?? 0,
+              anim.rotY ?? 0,
+              (anim.tz ?? 0) * resScale * fitScale
+            );
+          }
+          if (wordIdx > 0 && (charFlags?.underline || charFlags?.strikethrough)) {
+            const y0 = off.centerY - off.stepY * 0.46;
+            const y1 = off.centerY + off.stepY * 0.46;
+            const prev = vWordDeco.get(wordIdx);
+            if (!prev) {
+              vWordDeco.set(wordIdx, {
+                startY: y0,
+                endY: y1,
+                alpha: anim.alpha * cueOpacity,
+                progress: anim.karaokeProgress,
+                underline: Boolean(charFlags.underline),
+                strikethrough: Boolean(charFlags.strikethrough),
+              });
+            } else {
+              prev.startY = Math.min(prev.startY, y0);
+              prev.endY = Math.max(prev.endY, y1);
+              prev.progress = Math.max(prev.progress, anim.karaokeProgress);
+            }
+          }
+        }
+
+        if (vWordDeco.size > 0) {
+          const lineW = Math.max(1.8, scaledFontPx * fitScale * 0.068);
+          for (const vb of vWordDeco.values()) {
+            const barH = vb.endY - vb.startY;
+            if (vb.underline) {
+              decoRects.push({
+                x: vLayout.columnCenterX + vLayout.cellW * 0.44 - lineW * 0.5,
+                y: vb.startY,
+                w: lineW,
+                h: barH,
+                alpha: vb.alpha,
+                useKaraoke: vb.progress > 0.45,
+              });
+            }
+            if (vb.strikethrough) {
+              decoRects.push({
+                x: vLayout.columnCenterX - lineW * 0.5,
+                y: vb.startY,
+                w: lineW,
+                h: barH,
+                alpha: vb.alpha,
+                useKaraoke: vb.progress > 0.45,
+              });
+            }
+          }
         }
 
         if (vLayout.rubyPlacements.length > 0) {
@@ -946,11 +1157,22 @@ export class WebGLSubtitleRenderer {
         cueBlurPx = placed.blurPx;
         let cursorX = placed.cursorX;
         const baselineY = placed.baselineY;
+        const tOrig = style.transformOrigin ?? [0.5, 0.5];
+        pivotPxX = placed.cursorX + totalWidth * tOrig[0];
+        const lineTopY = baselineY - scaledFontPx * fitScale * 0.72;
+        pivotPxY = lineTopY + scaledFontPx * fitScale * 0.85 * tOrig[1];
         const sylSpans: SyllableSpan1D[] = [];
+        const hWordDeco = new Map<
+          number,
+          { start: number; end: number; alpha: number; progress: number; underline: boolean; strikethrough: boolean }
+        >();
 
         for (let i = 0; i < shaped.length && count < this.maxInstances; i++) {
           const sg = shaped[i];
           const advPx = sg.xAdvance * resScale * fitScale;
+          const charFlags = fmtLookup.flagsByChar[sg.charIndexInLine];
+          const wordIdx = fmtLookup.wordIndexByChar[sg.charIndexInLine];
+          const italicSkew = charFlags?.italic ? 0.21 : 0;
           if (!sg.isWhitespace) {
             sylSpans.push({
               syllableIndex: sg.syllableIndex,
@@ -999,11 +1221,80 @@ export class WebGLSubtitleRenderer {
               anim.alpha * cueOpacity,
               anim.chromaSplit,
               anim.rot,
-              anim.scale
+              anim.scale,
+              italicSkew,
+              anim.rotX ?? 0,
+              anim.rotY ?? 0,
+              (anim.tz ?? 0) * resScale * fitScale
             );
+            if (charFlags?.bold && count < this.maxInstances) {
+              pushInstance(
+                x + Math.max(0.8, 1.3 * resScale * fitScale),
+                y,
+                glyph.width * glyphScale,
+                glyph.height * glyphScale,
+                glyph,
+                anim.karaokeProgress,
+                anim.glowIntensity,
+                anim.alpha * cueOpacity,
+                anim.chromaSplit,
+                anim.rot,
+                anim.scale,
+                italicSkew,
+                anim.rotX ?? 0,
+                anim.rotY ?? 0,
+                (anim.tz ?? 0) * resScale * fitScale
+              );
+            }
+          }
+
+          if (!sg.isWhitespace && wordIdx > 0 && (charFlags?.underline || charFlags?.strikethrough)) {
+            const prev = hWordDeco.get(wordIdx);
+            if (!prev) {
+              hWordDeco.set(wordIdx, {
+                start: cursorX,
+                end: cursorX + advPx,
+                alpha: anim.alpha * cueOpacity,
+                progress: anim.karaokeProgress,
+                underline: Boolean(charFlags.underline),
+                strikethrough: Boolean(charFlags.strikethrough),
+              });
+            } else {
+              prev.start = Math.min(prev.start, cursorX);
+              prev.end = Math.max(prev.end, cursorX + advPx);
+              prev.progress = Math.max(prev.progress, anim.karaokeProgress);
+            }
           }
 
           cursorX += advPx;
+        }
+
+        if (hWordDeco.size > 0) {
+          const lineH = Math.max(1.8, scaledFontPx * fitScale * 0.068);
+          for (const wd of hWordDeco.values()) {
+            const spanW = wd.end - wd.start;
+            if (spanW <= 0) continue;
+            if (wd.underline) {
+              decoRects.push({
+                x: wd.start,
+                y: baselineY + scaledFontPx * fitScale * 0.14 - lineH * 0.5,
+                w: spanW,
+                h: lineH,
+                alpha: wd.alpha,
+                useKaraoke: wd.progress > 0.45,
+              });
+            }
+            if (wd.strikethrough) {
+              decoRects.push({
+                x: wd.start,
+                y: baselineY - scaledFontPx * fitScale * 0.30 - lineH * 0.5,
+                w: spanW,
+                h: lineH,
+                alpha: wd.alpha,
+                useKaraoke: wd.progress > 0.45,
+              });
+            }
+          }
         }
 
         const rubies = computeHorizontalRubyPlacements({
@@ -1042,7 +1333,35 @@ export class WebGLSubtitleRenderer {
       gl.bindVertexArray(this.glyphVao);
 
       gl.bindBuffer(gl.ARRAY_BUFFER, this.instanceBuffer);
-      gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.instanceData.subarray(0, count * 14));
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.instanceData.subarray(0, count * 18));
+
+      // Combine style/keyframe 3D transform, built-in 3D cue effect, and Shader Lab preview orbit
+      const preset3d = evaluateCue3DEffect(
+        timeMs,
+        cue.startMs,
+        cue.endMs,
+        style.effect,
+        style.effectIntensity,
+        style.effectSpeed,
+        1080
+      );
+      let cueTransform: Transform3DState | undefined = kfEval?.transform3d ?? style.transform3d;
+      if (preset3d) {
+        cueTransform = cueTransform ? mergeTransform3D(cueTransform, preset3d) : preset3d;
+      }
+      const combined3d = composeTransform3DWithPreview(cueTransform, uniformParams.preview3d);
+      const cueMat = buildCueTransformMatrix(
+        width,
+        height,
+        pivotPxX,
+        pivotPxY,
+        combined3d,
+        resScale
+      );
+      const uCueTransformLoc = gl.getUniformLocation(glyphProg, 'u_cueTransform');
+      if (uCueTransformLoc) {
+        gl.uniformMatrix4fv(uCueTransformLoc, false, cueMat);
+      }
 
       gl.uniform2f(gl.getUniformLocation(glyphProg, 'u_resolution'), width, height);
       gl.uniform1i(gl.getUniformLocation(glyphProg, 'u_atlas'), 0);
@@ -1091,6 +1410,32 @@ export class WebGLSubtitleRenderer {
 
       gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, count);
       totalRendered += count;
+
+      if (decoRects.length > 0) {
+        const baseTex = this.getOrCreateSolidColorTex(baseCol);
+        const karTex = this.getOrCreateSolidColorTex(karCol);
+        const outTex = style.outlineWidth > 0 ? this.getOrCreateSolidColorTex(outCol) : null;
+        const olPad = style.outlineWidth > 0 ? Math.max(1, style.outlineWidth * 0.6 * resScale * fitScale) : 0;
+        for (const dr of decoRects) {
+          if (outTex && olPad > 0) {
+            this.drawOverlayQuad(
+              outTex,
+              width,
+              height,
+              dr.x - olPad * 0.5,
+              dr.y - olPad * 0.5,
+              dr.w + olPad,
+              dr.h + olPad,
+              dr.alpha,
+              0
+            );
+          }
+          const fillTex = dr.useKaraoke ? karTex : baseTex;
+          if (fillTex) {
+            this.drawOverlayQuad(fillTex, width, height, dr.x, dr.y, dr.w, dr.h, dr.alpha, 0);
+          }
+        }
+      }
     }
 
     gl.bindVertexArray(null);
@@ -1100,6 +1445,7 @@ export class WebGLSubtitleRenderer {
   public dispose(): void {
     const gl = this.gl;
     if (this.backdropProg) gl.deleteProgram(this.backdropProg);
+    if (this.sceneProg) gl.deleteProgram(this.sceneProg);
     if (this.overlayProg) gl.deleteProgram(this.overlayProg);
     if (this.glyphProg) gl.deleteProgram(this.glyphProg);
     if (this.emptyVao) gl.deleteVertexArray(this.emptyVao);
@@ -1114,5 +1460,9 @@ export class WebGLSubtitleRenderer {
       gl.deleteTexture(entry.tex);
     }
     this.svgCueTextures.clear();
+    for (const tex of this.solidColorTextures.values()) {
+      gl.deleteTexture(tex);
+    }
+    this.solidColorTextures.clear();
   }
 }
