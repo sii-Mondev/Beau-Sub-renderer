@@ -1,6 +1,6 @@
 import { FFmpeg } from '@ffmpeg/ffmpeg';
 import { fetchFile, toBlobURL } from '@ffmpeg/util';
-import type { BackdropMode, VideoPreviewState } from '../types/subtitle';
+import type { BackdropMode, VideoPreviewState } from '../types/subtitleModel';
 
 export const INITIAL_VIDEO_STATE: VideoPreviewState = {
   status: 'idle',

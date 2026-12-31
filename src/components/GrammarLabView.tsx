@@ -30,7 +30,7 @@ import {
   type CompiledGrammar,
   type CorpusTestResult,
 } from '../grammar/treeSitterDsl';
-import type { GrammarLabTab } from '../types/subtitle';
+import type { GrammarLabTab } from '../types/subtitleModel';
 
 const STORAGE_CORPUS_GROUP_OVERRIDES_KEY = 'csSub.corpusGroupOverrides.v1';
 

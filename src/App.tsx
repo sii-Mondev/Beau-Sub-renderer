@@ -1,13 +1,19 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Braces, Download, Layers } from 'lucide-react';
 import { AssConverterView } from './components/AssConverterView';
+import { CueListPanel } from './components/CueListPanel';
 import { DesktopSourceView } from './components/DesktopSourceView';
-import { DialogLinesEditor } from './components/DialogLinesEditor';
 import { GrammarLabView } from './components/GrammarLabView';
 import { ShaderLabView } from './components/ShaderLabView';
+import { StudioRightPanel } from './components/StudioRightPanel';
 import { TimestampSeekbar } from './components/TimestampSeekbar';
 import { WebGLViewport } from './components/WebGLViewport';
 import { AudioReactiveEngine } from './engine/audioReactiveEngine';
+import {
+  getPresetDefaultDurationMs,
+  isLightSpellEffect,
+  resolvePresetInsertStartMs,
+} from './engine/effectPresetRegistry';
 import { DEFAULT_BAUHAUS_SVG } from './engine/vectorOverlayRasterizer';
 import {
   INITIAL_VIDEO_STATE,
@@ -36,10 +42,14 @@ import type {
   BackdropPattern,
   BottomWorkspaceTab,
   CssSubDocument,
+  EffectId,
   GrammarLabTab,
   KaraokeSyllable,
   LoadedCustomFont,
+  PresetPreviewState,
   ResolutionPreset,
+  SceneCue,
+  SceneEffectId,
   ShaderUniformParams,
   StudioView,
   StyleRule,
@@ -47,7 +57,40 @@ import type {
   SvgCue,
   VectorOverlayConfig,
   VideoPreviewState,
-} from './types/subtitle';
+} from './types/subtitleModel';
+
+function findActiveTimelineRange(
+  doc: CssSubDocument,
+  selectedCueId: string | null,
+  timeMs: number
+): { startMs: number; endMs: number } | null {
+  const entries = [
+    ...doc.cues.map((c) => ({ id: c.id, startMs: c.startMs, endMs: c.endMs })),
+    ...doc.svgCues.map((s) => ({ id: s.id, startMs: s.startMs, endMs: s.endMs })),
+    ...(doc.sceneCues ?? []).map((sc) => ({
+      id: sc.id,
+      startMs: sc.startMs,
+      endMs: sc.endMs,
+    })),
+  ];
+  if (selectedCueId) {
+    const sel = entries.find((e) => e.id === selectedCueId);
+    if (sel && timeMs >= sel.startMs - 50 && timeMs <= sel.endMs + 50) {
+      return { startMs: sel.startMs, endMs: sel.endMs };
+    }
+  }
+  const active = entries.find((e) => timeMs >= e.startMs && timeMs <= e.endMs);
+  if (active) {
+    return { startMs: active.startMs, endMs: active.endMs };
+  }
+  if (selectedCueId) {
+    const sel = entries.find((e) => e.id === selectedCueId);
+    if (sel) {
+      return { startMs: sel.startMs, endMs: sel.endMs };
+    }
+  }
+  return null;
+}
 
 const STORAGE_CSSUB_KEY = 'csSub.source.v2';
 const STORAGE_SHADER_KEY = 'csSub.glyphFrag.v1';
@@ -147,9 +190,11 @@ export default function App() {
     () => doc.cues[0]?.id ?? null
   );
   const [currentTimeMs, setCurrentTimeMs] = useState<number>(650);
-  const [isPlaying, setIsPlaying] = useState<boolean>(true);
+  const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [loopEnabled, setLoopEnabled] = useState<boolean>(false);
   const [playbackRate, setPlaybackRate] = useState<number>(1);
+  const playRangeRef = useRef<{ startMs: number; endMs: number } | null>(null);
+  const [presetPreview, setPresetPreview] = useState<PresetPreviewState | null>(null);
   const [pattern, setPattern] = useState<BackdropPattern>('bauhaus-grid');
   const [resolution, setResolution] = useState<ResolutionPreset>('1080p');
   const [shaderError, setShaderError] = useState<string | null>(null);
@@ -396,8 +441,9 @@ export default function App() {
   const cueDurationMs = useMemo(() => {
     const maxTextEnd = doc.cues.reduce((acc, c) => Math.max(acc, c.endMs), 0);
     const maxSvgEnd = (doc.svgCues ?? []).reduce((acc, s) => Math.max(acc, s.endMs), 0);
-    return Math.max(21000, Math.max(maxTextEnd, maxSvgEnd) + 1200);
-  }, [doc.cues, doc.svgCues]);
+    const maxSceneEnd = (doc.sceneCues ?? []).reduce((acc, sc) => Math.max(acc, sc.endMs), 0);
+    return Math.max(21000, Math.max(maxTextEnd, maxSvgEnd, maxSceneEnd) + 1200);
+  }, [doc.cues, doc.svgCues, doc.sceneCues]);
 
   const durationMs = useMemo(
     () =>
@@ -591,7 +637,7 @@ export default function App() {
     }
   }, [loopEnabled]);
 
-  // Playback animation loop (video element acts as authoritative clock when loaded)
+  // Playback animation loop — stops automatically at the end of the current line
   useEffect(() => {
     if (!isPlaying) return;
     let rafId = 0;
@@ -601,19 +647,37 @@ export default function App() {
       const dt = now - lastTs;
       lastTs = now;
       const el = videoRef.current;
+      const stopEnd = playRangeRef.current?.endMs ?? durationMs;
+      const loopStart = playRangeRef.current?.startMs ?? 0;
+
       if (hasVideoReady && el && !el.paused && Number.isFinite(el.currentTime)) {
         const videoMs = el.currentTime * 1000;
-        setCurrentTimeMs(Math.max(0, Math.min(durationMs, videoMs)));
+        if (videoMs >= stopEnd) {
+          if (loopEnabled) {
+            el.currentTime = loopStart / 1000;
+            setCurrentTimeMs(loopStart);
+          } else {
+            el.pause();
+            playRangeRef.current = null;
+            setIsPlaying(false);
+            setCurrentTimeMs(stopEnd);
+            return;
+          }
+        } else {
+          setCurrentTimeMs(Math.max(0, Math.min(durationMs, videoMs)));
+        }
       } else {
         setCurrentTimeMs((prev) => {
           const next = prev + dt * playbackRate;
-          if (next >= durationMs) {
+          if (next >= stopEnd) {
             if (loopEnabled) {
-              if (hasVideoReady && el) el.currentTime = 0;
-              return 0;
+              if (hasVideoReady && el) el.currentTime = loopStart / 1000;
+              return loopStart;
             }
+            if (hasVideoReady && el) el.pause();
+            playRangeRef.current = null;
             setIsPlaying(false);
-            return durationMs;
+            return stopEnd;
           }
           return next;
         });
@@ -625,31 +689,118 @@ export default function App() {
     return () => cancelAnimationFrame(rafId);
   }, [isPlaying, playbackRate, durationMs, loopEnabled, hasVideoReady]);
 
-  const handleTogglePlay = useCallback(() => {
-    setIsPlaying((prev) => {
-      if (!prev && currentTimeMs >= durationMs - 10) {
-        setCurrentTimeMs(0);
-        if (hasVideoReady && videoRef.current) {
-          videoRef.current.currentTime = 0;
+  // Dedicated local animation loop when previewing a preset (non-destructive)
+  useEffect(() => {
+    if (!presetPreview?.isPlaying) return;
+    let rafId = 0;
+    let lastTs = performance.now();
+
+    const tick = (now: number) => {
+      const dt = now - lastTs;
+      lastTs = now;
+      setPresetPreview((prev) => {
+        if (!prev || !prev.isPlaying) return prev;
+        const previewDurationMs = getPresetDefaultDurationMs(prev.scope, prev.id);
+        const next = prev.timeMs + dt * playbackRate;
+        if (next >= previewDurationMs) {
+          if (loopEnabled) {
+            return { ...prev, timeMs: 0 };
+          }
+          return { ...prev, timeMs: previewDurationMs, isPlaying: false };
         }
+        return { ...prev, timeMs: next };
+      });
+      rafId = requestAnimationFrame(tick);
+    };
+
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, [presetPreview?.isPlaying, playbackRate, loopEnabled]);
+
+  const handleTogglePlay = useCallback(() => {
+    if (presetPreview) {
+      setPresetPreview((prev) => {
+        if (!prev) return null;
+        const previewDurationMs = getPresetDefaultDurationMs(prev.scope, prev.id);
+        if (!prev.isPlaying && prev.timeMs >= previewDurationMs - 10) {
+          return { ...prev, timeMs: 0, isPlaying: true };
+        }
+        return { ...prev, isPlaying: !prev.isPlaying };
+      });
+      return;
+    }
+
+    setIsPlaying((prev) => {
+      if (!prev) {
+        const range = findActiveTimelineRange(doc, selectedCueId, currentTimeMs);
+        playRangeRef.current = range;
+        if (range) {
+          if (currentTimeMs < range.startMs || currentTimeMs >= range.endMs - 10) {
+            setCurrentTimeMs(range.startMs);
+            if (hasVideoReady && videoRef.current) {
+              videoRef.current.currentTime = range.startMs / 1000;
+            }
+          }
+        } else if (currentTimeMs >= durationMs - 10) {
+          setCurrentTimeMs(0);
+          if (hasVideoReady && videoRef.current) {
+            videoRef.current.currentTime = 0;
+          }
+        }
+      } else {
+        playRangeRef.current = null;
       }
       return !prev;
     });
-  }, [currentTimeMs, durationMs, hasVideoReady]);
+  }, [presetPreview, doc, selectedCueId, currentTimeMs, durationMs, hasVideoReady]);
 
   const handleSeek = useCallback(
     (ms: number) => {
       const safe = clampTimestampMs(ms);
       const clamped = Math.max(0, Math.min(durationMs, safe));
+      setPresetPreview(null);
       setCurrentTimeMs(clamped);
+      if (isPlaying) {
+        playRangeRef.current = findActiveTimelineRange(doc, null, clamped);
+      }
       if (hasVideoReady && videoRef.current) {
         videoRef.current.currentTime = clamped / 1000;
       }
     },
-    [durationMs, hasVideoReady]
+    [doc, durationMs, hasVideoReady, isPlaying]
   );
 
+  const handlePreviewPreset = useCallback(
+    (scope: 'cue' | 'scene', id: EffectId | SceneEffectId) => {
+      setIsPlaying(false);
+      playRangeRef.current = null;
+      if (scope === 'scene' && id === 'none') {
+        setPresetPreview(null);
+        return;
+      }
+      setPresetPreview({
+        scope,
+        id,
+        timeMs: 0,
+        isPlaying: true,
+      });
+    },
+    []
+  );
+
+  const handleReplayPreview = useCallback(() => {
+    setIsPlaying(false);
+    setPresetPreview((prev) =>
+      prev ? { ...prev, timeMs: 0, isPlaying: true } : null
+    );
+  }, []);
+
+  const handleClearPreview = useCallback(() => {
+    setPresetPreview(null);
+  }, []);
+
   const handleChangeCsSubSource = useCallback((nextSrc: string) => {
+    setPresetPreview(null);
     setCsSubSource(nextSrc);
     const parsed = parseCsSubSource(nextSrc, {
       knownFonts: fontLoaderRef.current.getKnownFamilies(),
@@ -657,9 +808,10 @@ export default function App() {
     setDoc(parsed);
     setSelectedCueId((prev) =>
       parsed.cues.some((c) => c.id === prev) ||
-      parsed.svgCues.some((s) => s.id === prev)
+      parsed.svgCues.some((s) => s.id === prev) ||
+      (parsed.sceneCues ?? []).some((sc) => sc.id === prev)
         ? prev
-        : parsed.cues[0]?.id ?? parsed.svgCues[0]?.id ?? null
+        : parsed.cues[0]?.id ?? parsed.svgCues[0]?.id ?? parsed.sceneCues?.[0]?.id ?? null
     );
   }, []);
 
@@ -778,15 +930,28 @@ export default function App() {
     [doc, commitDocUpdate]
   );
 
+  const claimUniqueCueId = useCallback(
+    (prefix: 'cue' | 'svg' | 'scene', baseCount: number): string => {
+      const sceneCues = doc.sceneCues ?? [];
+      let seq = baseCount + 1;
+      let candidate = `${prefix}#${String(seq).padStart(3, '0')}`;
+      while (
+        doc.cues.some((c) => c.id === candidate) ||
+        doc.svgCues.some((s) => s.id === candidate) ||
+        sceneCues.some((sc) => sc.id === candidate)
+      ) {
+        seq++;
+        candidate = `${prefix}#${String(seq).padStart(3, '0')}`;
+      }
+      return candidate;
+    },
+    [doc.cues, doc.svgCues, doc.sceneCues]
+  );
+
   const handleAddCue = useCallback(() => {
     const startMs = Math.round(currentTimeMs);
     const endMs = startMs + 2800;
-    let seq = doc.cues.length + 1;
-    let newId = `cue#${String(seq).padStart(3, '0')}`;
-    while (doc.cues.some((c) => c.id === newId)) {
-      seq++;
-      newId = `cue#${String(seq).padStart(3, '0')}`;
-    }
+    const newId = claimUniqueCueId('cue', doc.cues.length);
     const rawText = 'New subtitle line';
     const newCue: SubtitleCue = {
       id: newId,
@@ -799,19 +964,14 @@ export default function App() {
     const nextCues = [...doc.cues, newCue].sort((a, b) => a.startMs - b.startMs);
     commitDocUpdate({ ...doc, cues: nextCues });
     setSelectedCueId(newId);
-  }, [currentTimeMs, doc, commitDocUpdate]);
+  }, [currentTimeMs, doc, claimUniqueCueId, commitDocUpdate]);
 
   const handleDuplicateCue = useCallback(
     (id: string) => {
       const src = doc.cues.find((c) => c.id === id);
       if (!src) return;
       const dur = src.endMs - src.startMs;
-      let seq = doc.cues.length + 1;
-      let newId = `cue#${String(seq).padStart(3, '0')}`;
-      while (doc.cues.some((c) => c.id === newId)) {
-        seq++;
-        newId = `cue#${String(seq).padStart(3, '0')}`;
-      }
+      const newId = claimUniqueCueId('cue', doc.cues.length);
       const copy: SubtitleCue = {
         ...src,
         id: newId,
@@ -822,16 +982,19 @@ export default function App() {
       commitDocUpdate({ ...doc, cues: nextCues });
       setSelectedCueId(newId);
     },
-    [doc, commitDocUpdate]
+    [doc, claimUniqueCueId, commitDocUpdate]
   );
 
   const handleDeleteCue = useCallback(
     (id: string) => {
-      if (doc.cues.length + doc.svgCues.length <= 1) return;
+      const sceneCues = doc.sceneCues ?? [];
+      if (doc.cues.length + doc.svgCues.length + sceneCues.length <= 1) return;
       const nextCues = doc.cues.filter((c) => c.id !== id);
       commitDocUpdate({ ...doc, cues: nextCues });
       if (selectedCueId === id) {
-        setSelectedCueId(nextCues[0]?.id ?? doc.svgCues[0]?.id ?? null);
+        setSelectedCueId(
+          nextCues[0]?.id ?? doc.svgCues[0]?.id ?? sceneCues[0]?.id ?? null
+        );
       }
     },
     [doc, commitDocUpdate, selectedCueId]
@@ -840,15 +1003,7 @@ export default function App() {
   const handleAddSvgCue = useCallback(() => {
     const startMs = Math.round(currentTimeMs);
     const endMs = startMs + 3000;
-    let seq = doc.svgCues.length + 1;
-    let newId = `svg#${String(seq).padStart(3, '0')}`;
-    while (
-      doc.svgCues.some((s) => s.id === newId) ||
-      doc.cues.some((c) => c.id === newId)
-    ) {
-      seq++;
-      newId = `svg#${String(seq).padStart(3, '0')}`;
-    }
+    const newId = claimUniqueCueId('svg', doc.svgCues.length);
 
     const nextStyles = { ...doc.styles };
     let defaultSel =
@@ -886,7 +1041,7 @@ export default function App() {
     const nextSvgCues = [...doc.svgCues, newSvg].sort((a, b) => a.startMs - b.startMs);
     commitDocUpdate({ ...doc, styles: nextStyles, svgCues: nextSvgCues });
     setSelectedCueId(newId);
-  }, [currentTimeMs, doc, commitDocUpdate]);
+  }, [currentTimeMs, doc, claimUniqueCueId, commitDocUpdate]);
 
   const handleUpdateSvgCue = useCallback(
     (id: string, patch: Partial<SvgCue>) => {
@@ -903,15 +1058,7 @@ export default function App() {
       const src = doc.svgCues.find((s) => s.id === id);
       if (!src) return;
       const dur = src.endMs - src.startMs;
-      let seq = doc.svgCues.length + 1;
-      let newId = `svg#${String(seq).padStart(3, '0')}`;
-      while (
-        doc.svgCues.some((s) => s.id === newId) ||
-        doc.cues.some((c) => c.id === newId)
-      ) {
-        seq++;
-        newId = `svg#${String(seq).padStart(3, '0')}`;
-      }
+      const newId = claimUniqueCueId('svg', doc.svgCues.length);
       const copy: SvgCue = {
         ...src,
         id: newId,
@@ -922,7 +1069,7 @@ export default function App() {
       commitDocUpdate({ ...doc, svgCues: nextSvgCues });
       setSelectedCueId(newId);
     },
-    [doc, commitDocUpdate]
+    [doc, claimUniqueCueId, commitDocUpdate]
   );
 
   const handleDeleteSvgCue = useCallback(
@@ -930,10 +1077,187 @@ export default function App() {
       const nextSvgCues = doc.svgCues.filter((s) => s.id !== id);
       commitDocUpdate({ ...doc, svgCues: nextSvgCues });
       if (selectedCueId === id) {
-        setSelectedCueId(doc.cues[0]?.id ?? nextSvgCues[0]?.id ?? null);
+        setSelectedCueId(
+          doc.cues[0]?.id ?? nextSvgCues[0]?.id ?? doc.sceneCues?.[0]?.id ?? null
+        );
       }
     },
     [doc, commitDocUpdate, selectedCueId]
+  );
+
+  const handleUpdateSceneCue = useCallback(
+    (id: string, patch: Partial<SceneCue>) => {
+      const nextSceneCues = (doc.sceneCues ?? []).map((sc) =>
+        sc.id === id ? { ...sc, ...patch } : sc
+      );
+      commitDocUpdate({ ...doc, sceneCues: nextSceneCues });
+    },
+    [doc, commitDocUpdate]
+  );
+
+  const handleDuplicateSceneCue = useCallback(
+    (id: string) => {
+      const sceneCues = doc.sceneCues ?? [];
+      const src = sceneCues.find((sc) => sc.id === id);
+      if (!src) return;
+      const dur = src.endMs - src.startMs;
+      const newId = claimUniqueCueId('scene', sceneCues.length);
+      const copy: SceneCue = {
+        ...src,
+        id: newId,
+        startMs: src.endMs + 150,
+        endMs: src.endMs + 150 + dur,
+      };
+      const nextSceneCues = [...sceneCues, copy].sort((a, b) => a.startMs - b.startMs);
+      commitDocUpdate({ ...doc, sceneCues: nextSceneCues });
+      setSelectedCueId(newId);
+    },
+    [doc, claimUniqueCueId, commitDocUpdate]
+  );
+
+  const handleDeleteSceneCue = useCallback(
+    (id: string) => {
+      const nextSceneCues = (doc.sceneCues ?? []).filter((sc) => sc.id !== id);
+      commitDocUpdate({ ...doc, sceneCues: nextSceneCues });
+      if (selectedCueId === id) {
+        setSelectedCueId(
+          doc.cues[0]?.id ?? doc.svgCues[0]?.id ?? nextSceneCues[0]?.id ?? null
+        );
+      }
+    },
+    [doc, commitDocUpdate, selectedCueId]
+  );
+
+  const handleInsertCuePreset = useCallback(
+    (effectId: EffectId) => {
+      const sceneCues = doc.sceneCues ?? [];
+      const startMs = resolvePresetInsertStartMs(
+        doc.cues,
+        doc.svgCues,
+        sceneCues,
+        selectedCueId
+      );
+      const durMs = getPresetDefaultDurationMs('cue', effectId);
+      const endMs = startMs + durMs;
+      const nextStyles = { ...doc.styles };
+      let targetSelector = Object.keys(nextStyles).find((key) => {
+        if (key === 'body') return false;
+        const st = nextStyles[key];
+        const isSvg = Boolean(st.svgShape && st.svgShape !== 'none');
+        const isScene = Boolean(st.sceneEffect && st.sceneEffect !== 'none');
+        return !isSvg && !isScene && st.effect === effectId;
+      });
+
+      if (!targetSelector) {
+        targetSelector = `.fx-${effectId}`;
+        if (nextStyles[targetSelector]) {
+          let n = 2;
+          while (nextStyles[`.fx-${effectId}-${n}`]) n++;
+          targetSelector = `.fx-${effectId}-${n}`;
+        }
+        nextStyles[targetSelector] = {
+          ...(nextStyles.body ?? doc.styles.body),
+          selector: targetSelector,
+          effect: effectId,
+          effectIntensity: 1.0,
+          effectSpeed: 1.0,
+          svgShape: undefined,
+          sceneEffect: undefined,
+        };
+      }
+
+      const isLightSpell = isLightSpellEffect(effectId);
+      const newId = claimUniqueCueId('cue', doc.cues.length);
+      const newCue: SubtitleCue = {
+        id: newId,
+        startMs,
+        endMs,
+        selector: targetSelector,
+        rawText: isLightSpell ? '' : effectId,
+        syllables: isLightSpell ? [] : buildAutoWordSyllables(effectId, endMs - startMs),
+      };
+      const nextCues = [...doc.cues, newCue].sort((a, b) => a.startMs - b.startMs);
+      commitDocUpdate({ ...doc, styles: nextStyles, cues: nextCues });
+      setPresetPreview(null);
+      setIsPlaying(false);
+      playRangeRef.current = null;
+      setSelectedCueId(newId);
+      setCurrentTimeMs(startMs + 25);
+      showToast(`Added "${effectId}" (${(durMs / 1000).toFixed(1)}s)`);
+    },
+    [doc, selectedCueId, claimUniqueCueId, commitDocUpdate, showToast]
+  );
+
+  const handleInsertScenePreset = useCallback(
+    (sceneEffectId: SceneEffectId) => {
+      if (sceneEffectId === 'none') {
+        const bodyStyle = doc.styles.body;
+        if (bodyStyle) {
+          commitDocUpdate({
+            ...doc,
+            styles: {
+              ...doc.styles,
+              body: { ...bodyStyle, sceneEffect: 'none' },
+            },
+          });
+        }
+        showToast('Cleared default canvas scene effect');
+        return;
+      }
+
+      const sceneCues = doc.sceneCues ?? [];
+      const startMs = resolvePresetInsertStartMs(
+        doc.cues,
+        doc.svgCues,
+        sceneCues,
+        selectedCueId
+      );
+      const durMs = getPresetDefaultDurationMs('scene', sceneEffectId);
+      const endMs = startMs + durMs;
+      const nextStyles = { ...doc.styles };
+      let targetSelector = Object.keys(nextStyles).find((key) => {
+        if (key === 'body') return false;
+        const st = nextStyles[key];
+        const isSvg = Boolean(st.svgShape && st.svgShape !== 'none');
+        return !isSvg && st.sceneEffect === sceneEffectId;
+      });
+
+      if (!targetSelector) {
+        targetSelector = `.scene-${sceneEffectId}`;
+        if (nextStyles[targetSelector]) {
+          let n = 2;
+          while (nextStyles[`.scene-${sceneEffectId}-${n}`]) n++;
+          targetSelector = `.scene-${sceneEffectId}-${n}`;
+        }
+        nextStyles[targetSelector] = {
+          ...(nextStyles.body ?? doc.styles.body),
+          selector: targetSelector,
+          sceneEffect: sceneEffectId,
+          sceneIntensity: 1.0,
+          sceneSpeed: 1.0,
+          svgShape: undefined,
+        };
+      }
+
+      const newId = claimUniqueCueId('scene', sceneCues.length);
+      const newScene: SceneCue = {
+        id: newId,
+        startMs,
+        endMs,
+        selector: targetSelector,
+      };
+      const nextSceneCues = [...sceneCues, newScene].sort(
+        (a, b) => a.startMs - b.startMs
+      );
+      commitDocUpdate({ ...doc, styles: nextStyles, sceneCues: nextSceneCues });
+      setPresetPreview(null);
+      setIsPlaying(false);
+      playRangeRef.current = null;
+      setSelectedCueId(newId);
+      setCurrentTimeMs(startMs + 25);
+      showToast(`Added canvas scene "${sceneEffectId}" (${(durMs / 1000).toFixed(1)}s)`);
+    },
+    [doc, selectedCueId, claimUniqueCueId, commitDocUpdate, showToast]
   );
 
   const handleUpdateStyleRule = useCallback(
@@ -1003,6 +1327,8 @@ export default function App() {
         e.preventDefault();
         if (doc.svgCues.some((s) => s.id === selectedCueId)) {
           handleDuplicateSvgCue(selectedCueId);
+        } else if ((doc.sceneCues ?? []).some((sc) => sc.id === selectedCueId)) {
+          handleDuplicateSceneCue(selectedCueId);
         } else {
           handleDuplicateCue(selectedCueId);
         }
@@ -1027,6 +1353,14 @@ export default function App() {
             startMs: Math.max(0, svg.startMs + delta),
             endMs: Math.max(100, svg.endMs + delta),
           });
+          return;
+        }
+        const scene = (doc.sceneCues ?? []).find((sc) => sc.id === selectedCueId);
+        if (scene) {
+          handleUpdateSceneCue(scene.id, {
+            startMs: Math.max(0, scene.startMs + delta),
+            endMs: Math.max(100, scene.endMs + delta),
+          });
         }
         return;
       }
@@ -1035,6 +1369,7 @@ export default function App() {
         const timelineItems = [
           ...doc.cues.map((c) => ({ id: c.id, startMs: c.startMs })),
           ...doc.svgCues.map((s) => ({ id: s.id, startMs: s.startMs })),
+          ...(doc.sceneCues ?? []).map((sc) => ({ id: sc.id, startMs: sc.startMs })),
         ].sort((a, b) => a.startMs - b.startMs);
         if (timelineItems.length === 0) return;
         e.preventDefault();
@@ -1078,6 +1413,13 @@ export default function App() {
           handleUpdateSvgCue(svg.id, {
             startMs: Math.min(Math.round(currentTimeMs), svg.endMs - 100),
           });
+          return;
+        }
+        const scene = (doc.sceneCues ?? []).find((sc) => sc.id === selectedCueId);
+        if (scene) {
+          handleUpdateSceneCue(scene.id, {
+            startMs: Math.min(Math.round(currentTimeMs), scene.endMs - 100),
+          });
         }
       } else if (e.key === ']' && selectedCueId) {
         e.preventDefault();
@@ -1092,6 +1434,13 @@ export default function App() {
         if (svg) {
           handleUpdateSvgCue(svg.id, {
             endMs: Math.max(svg.startMs + 100, Math.round(currentTimeMs)),
+          });
+          return;
+        }
+        const scene = (doc.sceneCues ?? []).find((sc) => sc.id === selectedCueId);
+        if (scene) {
+          handleUpdateSceneCue(scene.id, {
+            endMs: Math.max(scene.startMs + 100, Math.round(currentTimeMs)),
           });
         }
       } else if (e.key.toLowerCase() === 'b') {
@@ -1130,14 +1479,17 @@ export default function App() {
     currentTimeMs,
     doc.cues,
     doc.svgCues,
+    doc.sceneCues,
     durationMs,
     handleAddCue,
     handleAudioModeChange,
     handleDuplicateCue,
+    handleDuplicateSceneCue,
     handleDuplicateSvgCue,
     handleSaveLocal,
     handleTogglePlay,
     handleUpdateCue,
+    handleUpdateSceneCue,
     handleUpdateSvgCue,
     selectedCueId,
   ]);
@@ -1146,19 +1498,148 @@ export default function App() {
     setSelectedCueId(null);
   }, []);
 
+  const handleSelectCue = useCallback(
+    (id: string) => {
+      setPresetPreview(null);
+      setSelectedCueId(id);
+    },
+    []
+  );
+
+  const viewportDoc = useMemo<CssSubDocument>(() => {
+    if (!presetPreview) return doc;
+    const baseBody: StyleRule = doc.styles.body ?? {
+      selector: 'body',
+      fontFamily: 'DejaVuSans-Bold',
+      fontSize: 64,
+      letterSpacing: 0,
+      color: '#FFFFFF',
+      karaokeColor: '#EAB308',
+      outlineColor: '#141413',
+      outlineWidth: 3,
+      shadowOffset: [0, 3],
+      shadowBlur: 6,
+      shadowColor: '#000000',
+      effect: 'wipe-glow',
+      effectIntensity: 1,
+      effectSpeed: 1,
+      align: 'center',
+      bottomMargin: 80,
+    };
+
+    const previewDurMs = getPresetDefaultDurationMs(
+      presetPreview.scope,
+      presetPreview.id
+    );
+
+    if (presetPreview.scope === 'scene') {
+      const sceneId = presetPreview.id as SceneEffectId;
+      return {
+        ...doc,
+        styles: {
+          ...doc.styles,
+          body: {
+            ...baseBody,
+            sceneEffect: sceneId,
+            sceneIntensity: 1.0,
+            sceneSpeed: 1.0,
+          },
+        },
+        cues: [],
+        svgCues: [],
+        sceneCues: [],
+      };
+    }
+
+    const effId = presetPreview.id as EffectId;
+    if (effId === 'svg-rotate' || effId === 'svg-swing') {
+      return {
+        ...doc,
+        styles: {
+          ...doc.styles,
+          body: { ...baseBody, sceneEffect: 'none' },
+          '.preview-svg': {
+            ...baseBody,
+            selector: '.preview-svg',
+            svgShape: 'polygon',
+            svgWidth: 160,
+            svgHeight: 160,
+            svgPoints: '80,12 148,136 12,136',
+            svgFill: '#EAB308',
+            svgStroke: '#141413',
+            svgStrokeWidth: 5,
+            x: 0.5,
+            y: 0.5,
+            layer: 2,
+            effect: effId,
+            effectIntensity: 1.0,
+            effectSpeed: 1.0,
+            sceneEffect: 'none',
+          },
+        },
+        cues: [],
+        svgCues: [
+          {
+            id: 'preview#svg',
+            startMs: 0,
+            endMs: previewDurMs,
+            selector: '.preview-svg',
+          },
+        ],
+        sceneCues: [],
+      };
+    }
+
+    const isLightSpell = isLightSpellEffect(effId);
+    return {
+      ...doc,
+      styles: {
+        ...doc.styles,
+        body: { ...baseBody, sceneEffect: 'none' },
+        '.preview-fx': {
+          ...baseBody,
+          selector: '.preview-fx',
+          effect: effId,
+          effectIntensity: 1.0,
+          effectSpeed: 1.0,
+          sceneEffect: 'none',
+          svgShape: undefined,
+        },
+      },
+      cues: [
+        {
+          id: 'preview#cue',
+          startMs: 0,
+          endMs: previewDurMs,
+          selector: '.preview-fx',
+          rawText: isLightSpell ? '' : effId,
+          syllables: isLightSpell ? [] : buildAutoWordSyllables(effId, previewDurMs),
+        },
+      ],
+      svgCues: [],
+      sceneCues: [],
+    };
+  }, [doc, presetPreview]);
+
+  const viewportTimeMs = presetPreview ? presetPreview.timeMs : currentTimeMs;
+  const viewportDurationMs = presetPreview
+    ? getPresetDefaultDurationMs(presetPreview.scope, presetPreview.id)
+    : durationMs;
+  const viewportIsPlaying = presetPreview ? presetPreview.isPlaying : isPlaying;
+
   const viewportElement = (
     <WebGLViewport
       pipeline={pipelineRef.current}
       wasmReady={wasmReady}
       wasmError={wasmError}
-      doc={doc}
-      currentTimeMs={currentTimeMs}
-      durationMs={durationMs}
-      isPlaying={isPlaying}
-      selectedCueId={selectedCueId}
+      doc={viewportDoc}
+      currentTimeMs={viewportTimeMs}
+      durationMs={viewportDurationMs}
+      isPlaying={viewportIsPlaying}
+      selectedCueId={presetPreview ? null : selectedCueId}
       onSeek={handleSeek}
       onTogglePlay={handleTogglePlay}
-      onSelectCue={setSelectedCueId}
+      onSelectCue={handleSelectCue}
       onDeselectCue={handleDeselectCue}
       pattern={pattern}
       onPatternChange={setPattern}
@@ -1190,9 +1671,8 @@ export default function App() {
       onClearFonts={handleClearFonts}
       onCopyFontFamily={handleCopyFontFamily}
       onDismissFontError={() => setFontUploadError(null)}
-      onSceneEffectChange={(effect) => {
-        handleUpdateStyleRule('body', { sceneEffect: effect });
-      }}
+      previewLabel={presetPreview ? presetPreview.id : null}
+      onExitPreview={handleClearPreview}
     />
   );
 
@@ -1371,70 +1851,95 @@ export default function App() {
         </div>
       </header>
 
-      {/* Main 1440px Workspace (with bottom dock clearance) */}
-      <main className="mx-auto max-w-[1440px] px-4 pb-16 pt-6 sm:px-6">
+      {/* Main Workspace (5px outer padding with bottom dock clearance) */}
+      <main
+        className={
+          bottomTab === 'prototype' && activeView === 'studio'
+            ? 'w-full px-[5px] pb-14 pt-[5px]'
+            : 'mx-auto max-w-[1440px] px-[5px] pb-14 pt-[5px]'
+        }
+      >
         {bottomTab === 'prototype' && (
           <>
             {activeView === 'studio' && (
-              <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 lg:items-stretch">
-                <div className="flex flex-col gap-4 lg:col-span-7">
-                  {viewportElement}
-                  <TimestampSeekbar
-                    currentTimeMs={currentTimeMs}
-                    durationMs={durationMs}
-                    isPlaying={isPlaying}
-                    loopEnabled={loopEnabled}
-                    playbackRate={playbackRate}
-                    cues={doc.cues}
-                    svgCues={doc.svgCues}
-                    selectedCueId={selectedCueId}
-                    onSeek={handleSeek}
-                    onTogglePlay={handleTogglePlay}
-                    onToggleLoop={() => setLoopEnabled((l) => !l)}
-                    onPlaybackRateChange={setPlaybackRate}
-                    onSelectCue={setSelectedCueId}
-                    onDeselectCue={handleDeselectCue}
-                    onUpdateCueSyllables={handleUpdateCueSyllables}
-                  />
+              <div className="flex flex-col gap-[5px]">
+                <div className="grid grid-cols-1 gap-[5px] lg:grid-cols-[minmax(0,50vw)_minmax(0,1fr)] lg:items-stretch">
+                  <div className="flex min-w-0 flex-col gap-[5px]">
+                    {viewportElement}
+                    <TimestampSeekbar
+                      currentTimeMs={currentTimeMs}
+                      durationMs={durationMs}
+                      isPlaying={isPlaying}
+                      loopEnabled={loopEnabled}
+                      playbackRate={playbackRate}
+                      cues={doc.cues}
+                      svgCues={doc.svgCues}
+                      sceneCues={doc.sceneCues ?? []}
+                      selectedCueId={selectedCueId}
+                      onSeek={handleSeek}
+                      onTogglePlay={handleTogglePlay}
+                      onToggleLoop={() => setLoopEnabled((l) => !l)}
+                      onPlaybackRateChange={setPlaybackRate}
+                      onSelectCue={handleSelectCue}
+                      onDeselectCue={handleDeselectCue}
+                      onUpdateCueSyllables={handleUpdateCueSyllables}
+                    />
+                  </div>
+
+                  <div className="relative min-w-0 min-h-[420px] lg:min-h-0">
+                    <div className="h-full lg:absolute lg:inset-0">
+                      <StudioRightPanel
+                        doc={doc}
+                        csSubSource={csSubSource}
+                        selectedCueId={selectedCueId}
+                        diagnostics={doc.diagnostics}
+                        presetPreview={presetPreview}
+                        onPreviewPreset={handlePreviewPreset}
+                        onReplayPreview={handleReplayPreview}
+                        onClearPreview={handleClearPreview}
+                        onChangeCsSubSource={handleChangeCsSubSource}
+                        onResetDefault={handleResetDefault}
+                        onInsertCuePreset={handleInsertCuePreset}
+                        onInsertScenePreset={handleInsertScenePreset}
+                        audioMode={audioMode}
+                        audioBands={audioBands}
+                        audioGain={audioGain}
+                        audioMonitor={audioMonitor}
+                        audioFileName={audioFileName}
+                        audioError={audioError}
+                        hasVideo={hasVideoReady}
+                        onAudioModeChange={handleAudioModeChange}
+                        onAudioFileSelect={handleAudioFileSelect}
+                        onAudioGainChange={handleAudioGainChange}
+                        onToggleAudioMonitor={handleToggleAudioMonitor}
+                        vectorOverlay={vectorOverlay}
+                        svgError={svgError}
+                        onVectorOverlayChange={setVectorOverlay}
+                      />
+                    </div>
+                  </div>
                 </div>
 
-                <div className="lg:col-span-5">
-                  <DialogLinesEditor
-                    doc={doc}
-                    csSubSource={csSubSource}
-                    selectedCueId={selectedCueId}
-                    currentTimeMs={currentTimeMs}
-                    diagnostics={doc.diagnostics}
-                    onSelectCue={setSelectedCueId}
-                    onDeselectCue={handleDeselectCue}
-                    onSeek={handleSeek}
-                    onUpdateCue={handleUpdateCue}
-                    onAddCue={handleAddCue}
-                    onDuplicateCue={handleDuplicateCue}
-                    onDeleteCue={handleDeleteCue}
-                    onAddSvgCue={handleAddSvgCue}
-                    onUpdateSvgCue={handleUpdateSvgCue}
-                    onDuplicateSvgCue={handleDuplicateSvgCue}
-                    onDeleteSvgCue={handleDeleteSvgCue}
-                    onUpdateStyleRule={handleUpdateStyleRule}
-                    onChangeCsSubSource={handleChangeCsSubSource}
-                    onResetDefault={handleResetDefault}
-                    audioMode={audioMode}
-                    audioBands={audioBands}
-                    audioGain={audioGain}
-                    audioMonitor={audioMonitor}
-                    audioFileName={audioFileName}
-                    audioError={audioError}
-                    hasVideo={hasVideoReady}
-                    onAudioModeChange={handleAudioModeChange}
-                    onAudioFileSelect={handleAudioFileSelect}
-                    onAudioGainChange={handleAudioGainChange}
-                    onToggleAudioMonitor={handleToggleAudioMonitor}
-                    vectorOverlay={vectorOverlay}
-                    svgError={svgError}
-                    onVectorOverlayChange={setVectorOverlay}
-                  />
-                </div>
+                <CueListPanel
+                  doc={doc}
+                  selectedCueId={selectedCueId}
+                  currentTimeMs={currentTimeMs}
+                  onSelectCue={handleSelectCue}
+                  onDeselectCue={handleDeselectCue}
+                  onSeek={handleSeek}
+                  onUpdateCue={handleUpdateCue}
+                  onAddCue={handleAddCue}
+                  onDuplicateCue={handleDuplicateCue}
+                  onDeleteCue={handleDeleteCue}
+                  onAddSvgCue={handleAddSvgCue}
+                  onUpdateSvgCue={handleUpdateSvgCue}
+                  onDuplicateSvgCue={handleDuplicateSvgCue}
+                  onDeleteSvgCue={handleDeleteSvgCue}
+                  onUpdateSceneCue={handleUpdateSceneCue}
+                  onDuplicateSceneCue={handleDuplicateSceneCue}
+                  onDeleteSceneCue={handleDeleteSceneCue}
+                  onUpdateStyleRule={handleUpdateStyleRule}
+                />
               </div>
             )}
 

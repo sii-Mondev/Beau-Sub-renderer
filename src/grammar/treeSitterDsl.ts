@@ -64,11 +64,11 @@ export interface CorpusTestResult {
   name: string;
   passed: boolean;
   skipped: boolean;
-  expectError?: boolean;
   input: string;
   expectedSexpr: string;
   actualSexpr: string;
   parseError?: string;
+  expectError?: boolean;
   durationMs: number;
 }
 
@@ -812,10 +812,10 @@ export function runCorpusSuite(
         name: tc.name,
         passed: true,
         skipped: true,
-        expectError: tc.expectError,
         input: tc.input,
         expectedSexpr: tc.expectedSexpr,
         actualSexpr: '(skipped)',
+        expectError: tc.expectError,
         durationMs: 0,
       };
     }
@@ -828,11 +828,11 @@ export function runCorpusSuite(
         name: tc.name,
         passed: !res.ok,
         skipped: false,
-        expectError: true,
         input: tc.input,
         expectedSexpr: '(ERROR expected)',
         actualSexpr: res.ok ? res.sexpr : res.error || '(ERROR)',
         parseError: res.error,
+        expectError: true,
         durationMs: dur,
       };
     }
@@ -845,11 +845,11 @@ export function runCorpusSuite(
       name: tc.name,
       passed,
       skipped: false,
-      expectError: false,
       input: tc.input,
       expectedSexpr: tc.expectedSexpr,
       actualSexpr: res.ok ? res.sexpr : `${res.error ?? 'Parse failed'}\n\nPartial tree:\n${res.sexpr}`,
       parseError: res.error,
+      expectError: false,
       durationMs: dur,
     };
   });

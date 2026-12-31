@@ -23,7 +23,7 @@ import {
   CANVAS_SCENE_PRESETS,
   CUE_EFFECT_PRESETS,
   groupCueEffectPresets,
-} from '../engine/effectPresets';
+} from '../engine/effectPresetRegistry';
 import { DEFAULT_BAUHAUS_SVG } from '../engine/vectorOverlayRasterizer';
 import {
   buildAutoWordSyllables,
@@ -48,7 +48,7 @@ import type {
   SvgCue,
   SvgShapeType,
   VectorOverlayConfig,
-} from '../types/subtitle';
+} from '../types/subtitleModel';
 
 interface DialogLinesEditorProps {
   doc: CssSubDocument;

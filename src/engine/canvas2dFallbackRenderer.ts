@@ -12,7 +12,7 @@ import type {
   SubtitleCue,
   SvgCue,
   VectorOverlayConfig,
-} from '../types/subtitle';
+} from '../types/subtitleModel';
 import {
   buildCueCharFormatLookup,
   computeHorizontalRubyPlacements,

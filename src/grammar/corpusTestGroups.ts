@@ -1,11 +1,11 @@
 import type { CorpusTestResult } from './treeSitterDsl';
 
 export type CorpusTestGroupId =
-  | 'tag-property'
-  | 'combination-nesting'
-  | 'malformed-input'
-  | 'text-edge-cases'
-  | 'timing-effects';
+  | 'metadata'
+  | 'text-karaoke'
+  | 'svg-layers'
+  | 'styles-keyframes'
+  | 'errors';
 
 export interface CorpusTestGroupMeta {
   id: CorpusTestGroupId;
@@ -15,131 +15,94 @@ export interface CorpusTestGroupMeta {
   focus: string;
 }
 
-export const CORPUS_TEST_GROUPS: readonly CorpusTestGroupMeta[] = [
-  {
-    id: 'tag-property',
-    order: 1,
-    title: 'Each Tag & Property',
-    shortTitle: 'Tags & Props',
-    focus: 'Individual tags, attributes, style properties, @font-face, @keyframes, and shapes',
-  },
-  {
-    id: 'combination-nesting',
-    order: 2,
-    title: 'Combination & Nesting',
-    shortTitle: 'Combo & Nesting',
-    focus: 'Combined rules and nesting: color, outline, shadow, and animation together',
-  },
-  {
-    id: 'malformed-input',
-    order: 3,
-    title: 'Malformed Input',
-    shortTitle: 'Malformed',
-    focus: 'Unclosed tags, typos, forgiving doctypes, broken syntax, and error recovery',
-  },
-  {
-    id: 'text-edge-cases',
-    order: 4,
-    title: 'Text Edge Cases',
-    shortTitle: 'Text Edges',
-    focus: 'Line breaks, emoji, RTL, CJK, vertical writing / ruby, very long lines, < and &',
-  },
-  {
-    id: 'timing-effects',
-    order: 5,
-    title: 'Timing & Effects',
-    shortTitle: 'Timing & FX',
-    focus: 'Overlapping cues, zero duration, arrow timestamps, seeking and pause mid-animation',
-  },
-];
-
 export interface GroupedCorpusItem {
   index: number;
   result: CorpusTestResult;
-  groupId: CorpusTestGroupId;
-  isOverridden: boolean;
 }
 
-/**
- * Deterministically assigns an existing corpus test item to one of the 5
- * preparation groups without creating any new test fixtures.
- */
-export function classifyCorpusTestItem(
-  name: string,
-  input: string,
-  expectError: boolean
+export const CORPUS_TEST_GROUPS: readonly CorpusTestGroupMeta[] = [
+  {
+    id: 'metadata',
+    order: 1,
+    title: 'Document Metadata & Comments',
+    shortTitle: 'Metadata',
+    focus: 'Doctype headers, self-closing meta tags, and leading block comments.',
+  },
+  {
+    id: 'text-karaoke',
+    order: 2,
+    title: 'Timed Text, Karaoke & Format',
+    shortTitle: 'Text / Karaoke',
+    focus: 'Span attributes, timestamps, syllables, ruby, per-word formats, multiline cues, and fuzzy typo handling.',
+  },
+  {
+    id: 'svg-layers',
+    order: 3,
+    title: 'SVG Cues & Layer Depth',
+    shortTitle: 'SVG / Layers',
+    focus: 'Timed <svg> cues, arrow timestamp ranges, layer depth, and negative z-index aliases.',
+  },
+  {
+    id: 'styles-keyframes',
+    order: 4,
+    title: 'CSS Styles, Fonts & Keyframes',
+    shortTitle: 'Styles / KF',
+    focus: 'SVG path rules, 3D transforms, @font-face declarations, comma selectors, and multi-track @keyframes.',
+  },
+  {
+    id: 'errors',
+    order: 5,
+    title: 'Malformed Syntax (:error)',
+    shortTitle: 'Errors',
+    focus: 'Negative regression tests ensuring invalid tags, zero format indices, bad times, and unclosed blocks fail.',
+  },
+];
+
+export function classifyCorpusTestCase(
+  result: CorpusTestResult,
+  rawInput: string
 ): CorpusTestGroupId {
-  const title = name.toLowerCase();
-  const sample = input.toLowerCase();
+  if (result.expectError) return 'errors';
+  const hay = `${result.name}\n${rawInput}`.toLowerCase();
 
-  // 3. Malformed Input
-  if (
-    expectError ||
-    /unclosed|malformed|invalid|broken|error|typo|fuzzy|forgiving|corrupt|missing/.test(title)
-  ) {
-    return 'malformed-input';
+  if (/\b(doctype|meta|comment)\b/.test(hay) && !/<(span|svg|styles)\b/.test(hay)) {
+    return 'metadata';
   }
-
-  // 2. Combination & Nesting (color, outline, animation, full showcase)
-  if (
-    /showcase|all ts parser rules|unified|multi-tag|combination|combining|nested|nesting|comma-separated/.test(
-      title
-    )
-  ) {
-    return 'combination-nesting';
+  if (/<svg\b/.test(hay) && !/<styles\b/.test(hay)) {
+    return 'svg-layers';
   }
-
-  // 4. Text Edge Cases (line breaks, emoji, RTL, CJK, vertical/ruby, long lines, < and &)
-  if (
-    /vertical|furigana|ruby|cjk|rtl|bidi|emoji|line break|long line|escape|entity|angle bracket|ampersand|&lt;|&amp;/.test(
-      title
-    ) ||
-    /[\u3040-\u30ff\u4e00-\u9faf\u0590-\u08ff]/.test(sample)
-  ) {
-    return 'text-edge-cases';
+  if (/<styles\b|@font-face|@keyframes/.test(hay) && !/<span\b/.test(hay)) {
+    return 'styles-keyframes';
   }
-
-  // 5. Timing & Effects (overlapping cues, zero duration, arrow ranges, seeking/pause mid-animation)
-  if (
-    /timestamp|timing|overlap|zero duration|seeking|seek|pause|mid-animation|arrow/.test(
-      title
-    )
-  ) {
-    return 'timing-effects';
+  if (/<span\b|\b(karaoke|ruby|syllable|format|caption|multiline|cue)\b/.test(hay)) {
+    return 'text-karaoke';
   }
-
-  // 1. Each Tag & Property (default bucket for individual tag/property fixtures)
-  return 'tag-property';
+  if (/svg|layer|z-index/.test(hay)) {
+    return 'svg-layers';
+  }
+  if (/css|style|font-face|keyframe/.test(hay)) {
+    return 'styles-keyframes';
+  }
+  return 'text-karaoke';
 }
 
 export function groupCorpusTestResults(
-  results: CorpusTestResult[],
-  rawInputs: string[],
+  results: readonly CorpusTestResult[],
+  rawInputs: readonly string[],
   overrides: Record<string, CorpusTestGroupId> = {}
 ): Map<CorpusTestGroupId, GroupedCorpusItem[]> {
   const map = new Map<CorpusTestGroupId, GroupedCorpusItem[]>();
   for (const g of CORPUS_TEST_GROUPS) {
     map.set(g.id, []);
   }
-
   results.forEach((result, index) => {
+    const raw = rawInputs[index] ?? result.input ?? '';
     const override = overrides[result.name];
-    const groupId =
-      override ??
-      classifyCorpusTestItem(
-        result.name,
-        rawInputs[index] ?? '',
-        Boolean(result.expectError)
-      );
-    const bucket = map.get(groupId) ?? [];
-    bucket.push({
-      index,
-      result,
-      groupId,
-      isOverridden: Boolean(override),
-    });
-    map.set(groupId, bucket);
+    const target =
+      override && map.has(override)
+        ? override
+        : classifyCorpusTestCase(result, raw);
+    map.get(target)?.push({ index, result });
   });
-
   return map;
 }

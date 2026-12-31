@@ -16,7 +16,7 @@ import type {
   AudioSourceMode,
   Preview3DParams,
   ShaderUniformParams,
-} from '../types/subtitle';
+} from '../types/subtitleModel';
 
 interface ShaderLabViewProps {
   activeFragSrc: string;

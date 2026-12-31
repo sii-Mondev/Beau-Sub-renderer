@@ -2,7 +2,7 @@ import type {
   AnimationPlayState,
   CueAnimationRef,
   KeyframeStop,
-} from '../types/subtitle';
+} from '../types/subtitleModel';
 
 export interface AssCueInput {
   id: string;        // Unique ID per cue (e.g., "cue-12") to scope @keyframes

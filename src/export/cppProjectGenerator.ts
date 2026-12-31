@@ -13,7 +13,7 @@ import {
   type ExportedSourceFileSpec,
 } from './libmpvTemplates';
 import { generateVlcPluginExportFiles } from './vlcPluginTemplates';
-import type { ShaderUniformParams, VectorOverlayConfig } from '../types/subtitle';
+import type { ShaderUniformParams, VectorOverlayConfig } from '../types/subtitleModel';
 
 export type ExportModuleId = ExportedSourceFileSpec['module'];
 

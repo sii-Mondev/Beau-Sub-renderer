@@ -17,12 +17,13 @@ import type {
   AudioBandLevels,
   BackdropPattern,
   KeyframeStop,
+  SceneCue,
   ShaderUniformParams,
   StyleRule,
   SubtitleCue,
   SvgCue,
   VectorOverlayConfig,
-} from '../types/subtitle';
+} from '../types/subtitleModel';
 import {
   RUBY_FONT_SCALE,
   buildCueCharFormatLookup,
@@ -43,7 +44,7 @@ import {
 import {
   SCENE_EFFECT_INDEX,
   resolveActiveSceneEffect,
-} from './effectPresets';
+} from './effectPresetRegistry';
 import type { WasmTextPipeline } from './wasmTextPipeline';
 
 const PATTERN_INDEX: Record<BackdropPattern, number> = {
@@ -628,7 +629,8 @@ export class WebGLSubtitleRenderer {
       'enabled' | 'x' | 'y' | 'scale' | 'opacity' | 'audioScaleReact'
     >,
     activeSvgCues: SvgCue[] = [],
-    keyframes: Record<string, KeyframeStop[]> = {}
+    keyframes: Record<string, KeyframeStop[]> = {},
+    activeSceneCues: SceneCue[] = []
   ): { renderedGlyphs: number } {
     if (this.isContextLost() || width <= 0 || height <= 0) {
       return { renderedGlyphs: 0 };
@@ -654,7 +656,7 @@ export class WebGLSubtitleRenderer {
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
 
-    const activeScene = resolveActiveSceneEffect(activeCues, styles);
+    const activeScene = resolveActiveSceneEffect(activeCues, styles, activeSceneCues);
     if (activeScene.effect !== 'none' && this.sceneProg) {
       gl.useProgram(this.sceneProg);
       gl.bindVertexArray(this.emptyVao);

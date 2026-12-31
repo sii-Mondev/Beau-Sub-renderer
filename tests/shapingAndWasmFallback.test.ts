@@ -6,7 +6,7 @@ import {
   reorderBidiRuns,
 } from '../src/engine/wasmTextPipeline';
 import { DEFAULT_BODY_STYLE } from '../src/parser/csSubParser';
-import type { SubtitleCue } from '../src/types/subtitle';
+import type { SubtitleCue } from '../src/types/subtitleModel';
 
 test('missing WASM degrades cleanly to deterministic CPU glyph animation fallback', async () => {
   const originalFetch = globalThis.fetch;

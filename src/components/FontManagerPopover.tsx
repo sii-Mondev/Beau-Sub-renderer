@@ -9,7 +9,7 @@ import {
   X,
 } from 'lucide-react';
 import { formatFontByteSize } from '../engine/dynamicFontLoader';
-import type { LoadedCustomFont } from '../types/subtitle';
+import type { LoadedCustomFont } from '../types/subtitleModel';
 
 interface FontManagerPopoverProps {
   fonts: LoadedCustomFont[];

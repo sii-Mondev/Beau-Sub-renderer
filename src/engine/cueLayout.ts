@@ -10,7 +10,7 @@ import type {
   SubtitleCue,
   WordFormatFlags,
   WritingMode,
-} from '../types/subtitle';
+} from '../types/subtitleModel';
 
 /** Matches HTML/CSS default `<rt>` sizing (~50% of parent font size). */
 export const RUBY_FONT_SCALE = 0.5;

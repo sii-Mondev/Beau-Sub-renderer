@@ -6,17 +6,11 @@ import {
   Pause,
   Play,
   RefreshCw,
-  RotateCcw,
-  Sparkles,
   Upload,
   X,
 } from 'lucide-react';
 import { Canvas2DFallbackRenderer } from '../engine/canvas2dFallbackRenderer';
-import {
-  SVG_SCENE_EFFECT_PRESETS,
-  isSvgSceneEffect,
-  resolveActiveSceneEffect,
-} from '../engine/effectPresets';
+import { isLightSpellEffect } from '../engine/effectPresetRegistry';
 import {
   createFallbackRectBitmap,
   rasterizeSvgToRgba,
@@ -41,11 +35,10 @@ import type {
   CssSubDocument,
   LoadedCustomFont,
   ResolutionPreset,
-  SceneEffectId,
   ShaderUniformParams,
   VectorOverlayConfig,
   VideoPreviewState,
-} from '../types/subtitle';
+} from '../types/subtitleModel';
 
 interface WebGLViewportProps {
   pipeline: WasmTextPipeline;
@@ -88,7 +81,8 @@ interface WebGLViewportProps {
   onClearFonts: () => void;
   onCopyFontFamily: (family: string) => void;
   onDismissFontError: () => void;
-  onSceneEffectChange?: (effect: SceneEffectId) => void;
+  previewLabel?: string | null;
+  onExitPreview?: () => void;
 }
 
 const PATTERNS: { id: BackdropPattern; label: string }[] = [
@@ -139,7 +133,8 @@ export const WebGLViewport: React.FC<WebGLViewportProps> = ({
   onClearFonts,
   onCopyFontFamily,
   onDismissFontError,
-  onSceneEffectChange,
+  previewLabel = null,
+  onExitPreview,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const fallbackCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -157,7 +152,6 @@ export const WebGLViewport: React.FC<WebGLViewportProps> = ({
   const [stageHovered, setStageHovered] = useState(false);
   const [hudScrubbing, setHudScrubbing] = useState(false);
   const [isDragOver, setIsDragOver] = useState(false);
-  const [svgSpellReplayNonce, setSvgSpellReplayNonce] = useState(0);
 
   const hasVideo = videoState.status === 'ready' && Boolean(videoState.sourceUrl);
   const isVideoBusy =
@@ -350,6 +344,9 @@ export const WebGLViewport: React.FC<WebGLViewportProps> = ({
     const activeSvgCues = doc.svgCues.filter(
       (s) => currentTimeMs >= s.startMs && currentTimeMs <= s.endMs
     );
+    const activeSceneCues = (doc.sceneCues ?? []).filter(
+      (sc) => currentTimeMs >= sc.startMs && currentTimeMs <= sc.endMs
+    );
 
     const renderer = rendererRef.current;
     if (!usingCanvas2d && renderer && !renderer.isContextLost()) {
@@ -366,7 +363,8 @@ export const WebGLViewport: React.FC<WebGLViewportProps> = ({
         audioBands,
         vectorOverlay,
         activeSvgCues,
-        doc.keyframes
+        doc.keyframes,
+        activeSceneCues
       );
       setGlyphCount(stats.renderedGlyphs);
       return;
@@ -443,16 +441,21 @@ export const WebGLViewport: React.FC<WebGLViewportProps> = ({
       )
     : null;
 
-  const activeStageCues = doc.cues.filter(
-    (c) => currentTimeMs >= c.startMs && currentTimeMs <= c.endMs
-  );
-  const activeScene = resolveActiveSceneEffect(activeStageCues, doc.styles);
-  const activeSvgSceneEffect = isSvgSceneEffect(activeScene.effect)
-    ? activeScene.effect
+  const activeLightSpellCue = doc.cues.find((c) => {
+    if (currentTimeMs < c.startMs || currentTimeMs > c.endMs) return false;
+    const st = doc.styles[c.selector] ?? doc.styles.body;
+    return isLightSpellEffect(st?.effect);
+  });
+  const activeLightSpellStyle = activeLightSpellCue
+    ? doc.styles[activeLightSpellCue.selector] ?? doc.styles.body
     : null;
+  const activeLightSpellEffect =
+    activeLightSpellStyle && isLightSpellEffect(activeLightSpellStyle.effect)
+      ? activeLightSpellStyle.effect
+      : null;
 
   return (
-    <section className="flex flex-col border border-[#18181B] bg-[#FFFFFF]">
+    <section className="flex flex-col overflow-hidden border-2 border-[#18181B] bg-[#FFFFFF]">
       {/* Viewport Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#D1CBC0] bg-[#EAE6DF] px-4 py-2.5">
         <div className="flex items-center gap-3 text-xs font-medium text-[#141413]">
@@ -468,6 +471,22 @@ export const WebGLViewport: React.FC<WebGLViewportProps> = ({
             {usingCanvas2d ? 'Canvas2D' : 'ES 3.00'} ·{' '}
             {wasmReady ? `${glyphCount} glyphs` : 'Loading WASM'}
           </span>
+          {previewLabel && (
+            <span className="inline-flex items-center gap-1 border border-[#D97706] bg-[#FEF3C7] px-2 py-0.5 font-mono text-[11px] font-semibold text-[#92400E]">
+              <span>Preview: {previewLabel}</span>
+              {onExitPreview && (
+                <button
+                  type="button"
+                  onClick={onExitPreview}
+                  aria-label="Exit preset preview"
+                  title="Exit preset preview"
+                  className="ml-0.5 text-[#92400E] hover:text-[#141413]"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              )}
+            </span>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -503,47 +522,6 @@ export const WebGLViewport: React.FC<WebGLViewportProps> = ({
             onCopyFontFamily={onCopyFontFamily}
             onDismissError={onDismissFontError}
           />
-
-          {onSceneEffectChange && (
-            <div className="flex items-center border border-[#D1CBC0] bg-[#F4F2ED]">
-              <span
-                className="flex items-center gap-1 pl-2 pr-1 text-[11px] font-medium text-[#57534E] whitespace-nowrap"
-                title="Preview animated light-element SVG spell overlays (Gemini Flash + ChatGPT)"
-              >
-                <Sparkles className="h-3 w-3 text-[#D97706]" aria-hidden="true" />
-              </span>
-              <select
-                value={activeSvgSceneEffect ?? ''}
-                onChange={(e) => {
-                  const val = e.target.value;
-                  onSceneEffectChange(val ? (val as SceneEffectId) : 'none');
-                  if (val) {
-                    setSvgSpellReplayNonce((n) => n + 1);
-                  }
-                }}
-                aria-label="Light-element SVG spell overlay"
-                className="bg-transparent py-1 pr-2 font-mono text-xs text-[#141413] focus:outline-none"
-              >
-                <option value="">SVG Spell: Off</option>
-                {SVG_SCENE_EFFECT_PRESETS.map((preset) => (
-                  <option key={preset.id} value={preset.id}>
-                    {preset.label}
-                  </option>
-                ))}
-              </select>
-              {activeSvgSceneEffect && (
-                <button
-                  type="button"
-                  onClick={() => setSvgSpellReplayNonce((n) => n + 1)}
-                  title="Replay light-element SVG animation from start"
-                  aria-label="Replay SVG spell animation"
-                  className="border-l border-[#D1CBC0] px-1.5 py-1 text-[#57534E] hover:bg-[#141413] hover:text-[#F4F2ED] transition-colors"
-                >
-                  <RotateCcw className="h-3 w-3" />
-                </button>
-              )}
-            </div>
-          )}
 
           {hasVideo && (
             <div className="flex items-center border border-[#D1CBC0] bg-[#F4F2ED] p-0.5">
@@ -732,15 +710,14 @@ export const WebGLViewport: React.FC<WebGLViewportProps> = ({
           aria-label="Canvas2D fallback subtitle preview canvas"
         />
 
-        {/* Animated SVG Light-Element Spell Overlay Layer */}
-        {activeSvgSceneEffect && (
+        {/* Animated Light-Spell Preset Effect Layer (driven by active cue) */}
+        {activeLightSpellCue && activeLightSpellEffect && (
           <LightSpellSvgOverlay
-            effect={activeSvgSceneEffect}
-            currentTimeMs={currentTimeMs}
+            effect={activeLightSpellEffect}
+            currentTimeMs={Math.max(0, currentTimeMs - activeLightSpellCue.startMs)}
             isPlaying={isPlaying}
-            intensity={activeScene.intensity}
-            speed={activeScene.speed}
-            replayNonce={svgSpellReplayNonce}
+            intensity={activeLightSpellStyle?.effectIntensity ?? 1}
+            speed={activeLightSpellStyle?.effectSpeed ?? 1}
           />
         )}
 

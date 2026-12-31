@@ -9,16 +9,15 @@ import {
   CUE_EFFECT_PRESETS,
   SCENE_EFFECT_IDS,
   SCENE_EFFECT_INDEX,
-  SVG_SCENE_EFFECT_PRESETS,
   groupCueEffectPresets,
-  isSvgSceneEffect,
   resolveActiveSceneEffect,
-} from '../src/engine/effectPresets';
+  resolvePresetInsertStartMs,
+} from '../src/engine/effectPresetRegistry';
 import { evaluateCue3DEffect } from '../src/engine/transform3d';
 import { evaluateGlyphAnimationFallback } from '../src/engine/wasmTextPipeline';
 import { parseCsSubSource, serializeCsSubDocument } from '../src/parser/csSubParser';
 import { SCENE_EFFECT_FRAG_SRC } from '../src/shaders/glslShaders';
-import type { SceneEffectId, StyleRule, SubtitleCue } from '../src/types/subtitle';
+import type { SceneCue, SceneEffectId, StyleRule, SubtitleCue, SvgCue } from '../src/types/subtitleModel';
 
 const EXPECTED_CANVAS_EFFECTS: SceneEffectId[] = [
   'snow',
@@ -31,14 +30,7 @@ const EXPECTED_CANVAS_EFFECTS: SceneEffectId[] = [
   'old-movie',
 ];
 
-const EXPECTED_SVG_SCENE_EFFECTS: SceneEffectId[] = [
-  'light-spell-gemini',
-  'light-element-2-axis',
-  'light-element-3-axis',
-  'light-element-4-axis',
-];
-
-test('preset registry contains all CSS cue effects, built-ins, 8 GLSL scene effects, and 4 SVG light-element overlays with unique IDs', () => {
+test('preset registry contains all CSS cue effects, built-ins, and 8 canvas effects with unique IDs', () => {
   const cssSrc = fs.readFileSync(
     path.resolve(process.cwd(), 'tests/advanced-effects.css'),
     'utf8'
@@ -59,22 +51,15 @@ test('preset registry contains all CSS cue effects, built-ins, 8 GLSL scene effe
     assert.ok(!(inCue && inCanvas), `Preset ${name} should not belong to both cue and canvas`);
   }
 
-  assert.equal(CUE_EFFECT_PRESETS.length, 52);
-  assert.equal(CUE_EFFECT_IDS.size, 52);
-  assert.equal(CANVAS_SCENE_PRESETS.length, 13); // none + 8 GLSL scene effects + 4 SVG light-element overlays
-  assert.equal(SVG_SCENE_EFFECT_PRESETS.length, 4);
-  assert.equal(SCENE_EFFECT_IDS.size, 13);
+  assert.equal(CUE_EFFECT_PRESETS.length, 56); // 52 + 4 light-spell presets
+  assert.equal(CUE_EFFECT_IDS.size, 56);
+  assert.equal(CANVAS_SCENE_PRESETS.length, 9); // none + 8 scene effects
+  assert.equal(SCENE_EFFECT_IDS.size, 9);
   assert.equal(ALL_EFFECT_PRESETS.length, 65);
 
   for (const id of EXPECTED_CANVAS_EFFECTS) {
     assert.ok(SCENE_EFFECT_IDS.has(id), `Missing canvas effect: ${id}`);
     assert.ok(SCENE_EFFECT_INDEX[id] >= 1 && SCENE_EFFECT_INDEX[id] <= 8);
-    assert.equal(isSvgSceneEffect(id), false);
-  }
-  for (const id of EXPECTED_SVG_SCENE_EFFECTS) {
-    assert.ok(SCENE_EFFECT_IDS.has(id), `Missing SVG scene effect: ${id}`);
-    assert.equal(SCENE_EFFECT_INDEX[id], 0);
-    assert.equal(isSvgSceneEffect(id), true);
   }
   assert.equal(SCENE_EFFECT_INDEX.none, 0);
 
@@ -83,7 +68,7 @@ test('preset registry contains all CSS cue effects, built-ins, 8 GLSL scene effe
   assert.equal(groupedCount, CUE_EFFECT_PRESETS.length);
 });
 
-test('csSubParser accepts all 52 cue effects and round-trips scene-effect properties', () => {
+test('csSubParser accepts all 56 cue effects and round-trips scene-effect properties', () => {
   for (const preset of CUE_EFFECT_PRESETS) {
     const src = `
 <body>
@@ -106,7 +91,7 @@ test('csSubParser accepts all 52 cue effects and round-trips scene-effect proper
     );
   }
 
-  for (const scene of [...EXPECTED_CANVAS_EFFECTS, ...EXPECTED_SVG_SCENE_EFFECTS]) {
+  for (const scene of EXPECTED_CANVAS_EFFECTS) {
     const src = `
 <body>
   <span id="c1" class="c1">
@@ -292,28 +277,157 @@ test('SCENE_EFFECT_FRAG_SRC declares all required uniforms and balanced braces',
   }
 });
 
-test('light-element SVG overlay CSS and component define all four presets with valid xmlns', () => {
-  const css = fs.readFileSync(path.resolve(process.cwd(), 'src/index.css'), 'utf8');
-  const comp = fs.readFileSync(
-    path.resolve(process.cwd(), 'src/components/LightSpellSvgOverlay.tsx'),
-    'utf8'
+test('csSubParser parses and round-trips timed <scene> cues without creating dialog cues', () => {
+  const src = `
+<body>
+  <scene id="scene#001" class="scene-snow">
+    time = 00:02.00, 3.000
+  </scene>
+</body>
+<styles>
+  body { font-size: 48px; }
+  .scene-snow { scene-effect: snow; scene-intensity: 1.25; scene-speed: 1.5; }
+</styles>
+`;
+  const parsed = parseCsSubSource(src);
+  assert.equal(parsed.cues.length, 0);
+  assert.equal(parsed.svgCues.length, 0);
+  assert.equal(parsed.sceneCues?.length, 1);
+  assert.deepEqual(parsed.sceneCues?.[0], {
+    id: 'scene#001',
+    startMs: 2000,
+    endMs: 5000,
+    selector: '.scene-snow',
+  });
+  assert.equal(
+    parsed.diagnostics.filter((d) => d.severity === 'error' || d.severity === 'warning').length,
+    0,
+    `Unexpected diagnostics: ${JSON.stringify(parsed.diagnostics)}`
   );
-  assert.ok(comp.includes('xmlns="http://www.w3.org/2000/svg"'));
-  assert.ok(!comp.includes('xmlns="http://w3.org"'));
-  for (const cls of [
-    'light-spell-stage-overlay--gemini',
-    'light-element-spell--2-axis',
-    'light-element-spell--3-axis',
-    'light-element-spell--4-axis',
-    '@keyframes geminiDrawStroke',
-    '@keyframes geminiInkToLight',
-    '@keyframes geminiIgniteGlow',
-    '@keyframes geminiSlowSpin',
-    '@keyframes light-spell-draw',
-    '@keyframes light-spell-arrive',
-    '@keyframes light-spell-breathe',
-    '@keyframes light-spell-core',
-  ]) {
-    assert.ok(css.includes(cls), `Missing CSS token: ${cls}`);
-  }
+
+  const serialized = serializeCsSubDocument(parsed);
+  assert.ok(serialized.includes('<scene id="scene#001" class="scene-snow">'));
+  assert.ok(!serialized.includes('<span'));
+
+  const reparsed = parseCsSubSource(serialized);
+  assert.equal(reparsed.cues.length, 0);
+  assert.equal(reparsed.sceneCues?.length, 1);
+  assert.deepEqual(reparsed.sceneCues?.[0], parsed.sceneCues?.[0]);
+
+  // Missing time = and unknown selector on <scene> should warn
+  const badScene = parseCsSubSource(`
+<body>
+  <scene id="scene#bad" class="does-not-exist">
+  </scene>
+</body>
+<styles>
+  body { font-size: 48px; }
+</styles>
+`);
+  assert.ok(
+    badScene.diagnostics.some(
+      (d) => d.severity === 'warning' && d.message.includes('missing a "time =')
+    )
+  );
+  assert.ok(
+    badScene.diagnostics.some(
+      (d) => d.severity === 'warning' && d.message.includes('Unknown CSS selector')
+    )
+  );
+  assert.equal(badScene.sceneCues?.length, 1);
+  assert.equal(badScene.sceneCues?.[0].selector, 'body');
+  assert.equal(badScene.sceneCues?.[0].startMs, 0);
+  assert.equal(badScene.sceneCues?.[0].endMs, 3000);
+});
+
+test('resolveActiveSceneEffect prioritizes active SceneCue over dialog cue and body', () => {
+  const cue: SubtitleCue = {
+    id: 'c1',
+    selector: 'cueA',
+    startMs: 0,
+    endMs: 4000,
+    rawText: 'Test',
+    syllables: [],
+  };
+  const sceneCue: SceneCue = {
+    id: 'scene#001',
+    selector: '.scene-rain',
+    startMs: 1000,
+    endMs: 3000,
+  };
+  const baseStyle: StyleRule = {
+    selector: 'body',
+    fontFamily: 'Inter',
+    fontSize: 48,
+    letterSpacing: 0,
+    color: '#FFFFFF',
+    karaokeColor: '#EAB308',
+    outlineColor: '#141413',
+    outlineWidth: 2,
+    shadowColor: '#000000',
+    shadowOffset: [2, 2],
+    shadowBlur: 4,
+    align: 'center',
+    bottomMargin: 60,
+    effect: 'wipe-glow',
+    effectIntensity: 1,
+    effectSpeed: 1,
+    sceneEffect: 'snow',
+    sceneIntensity: 0.7,
+    sceneSpeed: 1.0,
+  };
+  const styles: Record<string, StyleRule> = {
+    body: { ...baseStyle },
+    cueA: {
+      ...baseStyle,
+      selector: 'cueA',
+      sceneEffect: 'matrix',
+      sceneIntensity: 1.4,
+      sceneSpeed: 1.8,
+    },
+    '.scene-rain': {
+      ...baseStyle,
+      selector: '.scene-rain',
+      sceneEffect: 'rain',
+      sceneIntensity: 1.1,
+      sceneSpeed: 2.2,
+    },
+  };
+
+  assert.deepEqual(resolveActiveSceneEffect([cue], styles, [sceneCue]), {
+    effect: 'rain',
+    intensity: 1.1,
+    speed: 2.2,
+  });
+  assert.deepEqual(resolveActiveSceneEffect([cue], styles, []), {
+    effect: 'matrix',
+    intensity: 1.4,
+    speed: 1.8,
+  });
+  styles.cueA.sceneEffect = 'none';
+  assert.deepEqual(resolveActiveSceneEffect([cue], styles, []), {
+    effect: 'snow',
+    intensity: 0.7,
+    speed: 1.0,
+  });
+});
+
+test('resolvePresetInsertStartMs returns selected end or max end across all tracks', () => {
+  const cues: SubtitleCue[] = [
+    { id: 'cue#001', selector: 'body', startMs: 0, endMs: 2500, rawText: 'A', syllables: [] },
+    { id: 'cue#002', selector: 'body', startMs: 3000, endMs: 6000, rawText: 'B', syllables: [] },
+  ];
+  const svgCues: SvgCue[] = [
+    { id: 'svg#001', selector: '.emblem', startMs: 4000, endMs: 7500 },
+  ];
+  const sceneCues: SceneCue[] = [
+    { id: 'scene#001', selector: '.scene-snow', startMs: 5000, endMs: 9200 },
+  ];
+
+  assert.equal(resolvePresetInsertStartMs(cues, svgCues, sceneCues, 'cue#001'), 2500);
+  assert.equal(resolvePresetInsertStartMs(cues, svgCues, sceneCues, 'svg#001'), 7500);
+  assert.equal(resolvePresetInsertStartMs(cues, svgCues, sceneCues, 'scene#001'), 9200);
+  assert.equal(resolvePresetInsertStartMs(cues, svgCues, sceneCues, null), 9200);
+  assert.equal(resolvePresetInsertStartMs(cues, [], [], null), 6000);
+  assert.equal(resolvePresetInsertStartMs([], [], [], null), 0);
 });

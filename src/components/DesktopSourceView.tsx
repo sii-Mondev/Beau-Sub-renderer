@@ -6,7 +6,7 @@ import {
   type ExportModuleId,
 } from '../export/cppProjectGenerator';
 
-import type { ShaderUniformParams, VectorOverlayConfig } from '../types/subtitle';
+import type { ShaderUniformParams, VectorOverlayConfig } from '../types/subtitleModel';
 
 interface DesktopSourceViewProps {
   csSubSource: string;

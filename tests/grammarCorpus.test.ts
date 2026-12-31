@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import test from 'node:test';
 import {
   CORPUS_TEST_GROUPS,
-  classifyCorpusTestItem,
   groupCorpusTestResults,
 } from '../src/grammar/corpusTestGroups';
 import { GRAMMAR_PRESETS } from '../src/grammar/csSubGrammarPresets';
@@ -79,56 +80,54 @@ test('updateCorpusCaseInput edits only the targeted fixture and preserves raw wh
   assert.equal(parseCorpusSuite(emptied)[1].input, '<broken');
 });
 
-test('corpus preparation groups existing items accurately across the 5 ordered categories', () => {
-  assert.deepEqual(
-    CORPUS_TEST_GROUPS.map((g) => g.id),
-    [
-      'tag-property',
-      'combination-nesting',
-      'malformed-input',
-      'text-edge-cases',
-      'timing-effects',
-    ]
-  );
+test('tests/item-test-corpus.txt passes all 20 cases against default grammar preset', () => {
+  const corpusPath = path.resolve(process.cwd(), 'tests/item-test-corpus.txt');
+  const corpus = fs.readFileSync(corpusPath, 'utf8');
+  const compiled = compileGrammarJs(GRAMMAR_PRESETS[0].grammarJs);
+  const results = runCorpusSuite(compiled, corpus);
+  assert.equal(results.length, 20);
+  for (const r of results) {
+    assert.equal(
+      r.passed,
+      true,
+      `Corpus test "${r.name}" failed: ${r.parseError || r.actualSexpr}`
+    );
+  }
+});
 
-  // Titles containing English "&" should still classify as tag-property rather than text-edge-cases
-  assert.equal(
-    classifyCorpusTestItem(
-      'Valid csSub File with Explicit Closing Tags & Syllable Counts',
-      '<body><span id="c1">Hello</span></body>',
-      false
-    ),
-    'tag-property'
-  );
-  assert.equal(
-    classifyCorpusTestItem('Unclosed Span Tag Expects Error', '<span id="x">', true),
-    'malformed-input'
-  );
-  assert.equal(
-    classifyCorpusTestItem('Arrow Timestamp Range Syntax', '00:00.00 --> 00:02.00', false),
-    'timing-effects'
-  );
-  assert.equal(
-    classifyCorpusTestItem('Vertical Writing Class & Optional Furigana Ruby Property', '東京', false),
-    'text-edge-cases'
-  );
+test('CORPUS_TEST_GROUPS classifies all 20 item-test-corpus cases into 5 groups and honors overrides', () => {
+  assert.equal(CORPUS_TEST_GROUPS.length, 5);
 
-  const preset = GRAMMAR_PRESETS[0];
-  const compiled = compileGrammarJs(preset.grammarJs);
-  const results = runCorpusSuite(compiled, preset.corpusTxt);
-  const rawInputs = results.map((_, idx) => getCorpusCaseRawInput(preset.corpusTxt, idx));
+  const corpusPath = path.resolve(process.cwd(), 'tests/item-test-corpus.txt');
+  const corpus = fs.readFileSync(corpusPath, 'utf8');
+  const compiled = compileGrammarJs(GRAMMAR_PRESETS[0].grammarJs);
+  const results = runCorpusSuite(compiled, corpus);
+  const rawInputs = results.map((_, idx) => getCorpusCaseRawInput(corpus, idx));
 
   const grouped = groupCorpusTestResults(results, rawInputs);
-  let totalGrouped = 0;
-  for (const g of CORPUS_TEST_GROUPS) {
-    totalGrouped += grouped.get(g.id)?.length ?? 0;
+  let total = 0;
+  for (const group of CORPUS_TEST_GROUPS) {
+    const items = grouped.get(group.id) ?? [];
+    assert.ok(items.length >= 1, `Expected at least 1 case in group "${group.id}"`);
+    total += items.length;
+    for (const item of items) {
+      assert.equal(item.result.passed, true);
+      if (group.id === 'errors') {
+        assert.equal(item.result.expectError, true);
+      } else {
+        assert.notEqual(item.result.expectError, true);
+      }
+    }
   }
-  assert.equal(totalGrouped, results.length);
+  assert.equal(total, 20);
 
-  // Override moves an item to a custom group
-  const firstItem = results[0].name;
+  // Verify manual group reassignment override works
+  const targetName = results[0].name;
   const overridden = groupCorpusTestResults(results, rawInputs, {
-    [firstItem]: 'timing-effects',
+    [targetName]: 'styles-keyframes',
   });
-  assert.ok(overridden.get('timing-effects')?.some((it) => it.result.name === firstItem && it.isOverridden));
+  const moved = (overridden.get('styles-keyframes') ?? []).some(
+    (item) => item.result.name === targetName
+  );
+  assert.equal(moved, true, `Expected "${targetName}" to move into styles-keyframes`);
 });

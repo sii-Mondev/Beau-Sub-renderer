@@ -5,14 +5,14 @@ import {
 import {
   CUE_EFFECT_IDS,
   SCENE_EFFECT_IDS,
-} from '../engine/effectPresets';
+} from '../engine/effectPresetRegistry';
 import {
   hasActive3DTransform,
   interpolateTransform3D,
   mergeTransform3D,
   parseCssTransform3D,
   parseCssTransformOrigin,
-} from '../engine/transform3d';
+} from './transform3d';
 import type {
   AnimationFillMode,
   AnimationPlayState,
@@ -26,6 +26,7 @@ import type {
   KaraokeSyllable,
   KeyframeStop,
   ParseDiagnostic,
+  SceneCue,
   SceneEffectId,
   StyleRule,
   SubtitleCue,
@@ -35,7 +36,7 @@ import type {
   VerticalAlign,
   WordFormatFlags,
   WritingMode,
-} from '../types/subtitle';
+} from '../types/subtitleModel';
 
 function formatTransform3DCss(t: Transform3DState): string {
   const parts: string[] = [];
@@ -623,18 +624,77 @@ const VALID_SVG_SHAPES = new Set<SvgShapeType>([
   'path',
 ]);
 
+/**
+ * Blanks out comments, keeping newlines. A comment that starts outside a cue may
+ * wrap whole cues. One that starts inside a <span>/<svg> must also end inside it,
+ * so a stray "/*" in dialogue can't swallow the cues that follow.
+ */
 function stripCommentsPreserveLines(source: string): string {
-  return source.replace(/\/\*[\s\S]*?\*\//g, (match) =>
-    match.replace(/[^\n]/g, ' ')
-  );
+  const tokenRe = /\/\*|<\s*(\/?)\s*(?:span|svg)\b[^>]*>/gi;
+  const closeRe = /<\s*\/\s*(?:span|svg)\b[^>]*>/gi;
+  const parts: string[] = [];
+  let copied = 0;
+  let inCue = false;
+  // Cached search results keep many stray "/*" from turning into rescans
+  let nextEnd = 0;
+  let nextClose = 0;
+  let match: RegExpExecArray | null;
+
+  while ((match = tokenRe.exec(source)) !== null) {
+    if (match[0] !== '/*') {
+      inCue = match[1] !== '/';
+      continue;
+    }
+    const start = match.index;
+    if (nextEnd !== -1 && nextEnd < start + 2) nextEnd = source.indexOf('*/', start + 2);
+    if (nextEnd !== -1 && inCue) {
+      if (nextClose !== -1 && nextClose <= start) {
+        closeRe.lastIndex = start;
+        nextClose = closeRe.exec(source)?.index ?? -1;
+      }
+      if (nextClose !== -1 && nextClose < nextEnd) {
+        tokenRe.lastIndex = start + 2;
+        continue;
+      }
+    }
+    if (nextEnd === -1) {
+      tokenRe.lastIndex = start + 2;
+      continue;
+    }
+    const end = nextEnd + 2;
+    parts.push(source.slice(copied, start), source.slice(start, end).replace(/[^\n]/g, ' '));
+    copied = end;
+    tokenRe.lastIndex = end;
+  }
+  parts.push(source.slice(copied));
+  return parts.join('');
 }
 
+// Newline positions of the text being parsed, so each line lookup is a binary search
+let indexedText = '';
+let newlineOffsets: number[] = [];
+
 function lineNumberAt(text: string, index: number): number {
-  let line = 1;
-  for (let i = 0; i < index && i < text.length; i++) {
-    if (text.charCodeAt(i) === 10) line++;
+  if (text !== indexedText) {
+    indexedText = text;
+    newlineOffsets = [];
+    for (let i = text.indexOf('\n'); i !== -1; i = text.indexOf('\n', i + 1)) {
+      newlineOffsets.push(i);
+    }
   }
-  return line;
+  let lo = 0;
+  let hi = newlineOffsets.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (newlineOffsets[mid] < index) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo + 1;
+}
+
+/** Own keys only: a class named "constructor" is not a style. */
+function hasStyle(styles: Record<string, StyleRule>, key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(styles, key);
 }
 
 function parseAttributes(attrStr: string): Record<string, string> {
@@ -733,11 +793,11 @@ function resolveStyleSelector(
     const clean = tok.startsWith('.') ? tWithoutDot(tok) : tok;
     if (clean.toLowerCase() === 'vertical') continue;
     if (tok === 'body') return { resolved: 'body', unknownClass: null, isVertical };
-    if (styles[tok]) return { resolved: tok, unknownClass: null, isVertical };
-    if (!tok.startsWith('.') && styles[`.${tok}`]) {
+    if (hasStyle(styles, tok)) return { resolved: tok, unknownClass: null, isVertical };
+    if (!tok.startsWith('.') && hasStyle(styles, `.${tok}`)) {
       return { resolved: `.${tok}`, unknownClass: null, isVertical };
     }
-    if (tok.startsWith('.') && styles[tok.slice(1)]) {
+    if (tok.startsWith('.') && hasStyle(styles, tok.slice(1))) {
       return { resolved: tok.slice(1), unknownClass: null, isVertical };
     }
   }
@@ -1049,7 +1109,11 @@ function parseKeyframesBody(
           const blurPx = parseCssBlurPx(p.val);
           if (blurPx !== null) stop.blurPx = blurPx;
         } else if (p.key === 'transform') {
-          const t3d = parseCssTransform3D(p.val);
+          const warnings: string[] = [];
+          const t3d = parseCssTransform3D(p.val, undefined, undefined, undefined, warnings);
+          for (const message of warnings) {
+            diagnostics.push({ line: p.line, message, severity: 'warning' });
+          }
           if (t3d !== null) stop.transform3d = t3d;
         }
       }
@@ -1498,15 +1562,16 @@ export function parseCsSubSource(
   };
   const cues: SubtitleCue[] = [];
   const svgCues: SvgCue[] = [];
+  const sceneCues: SceneCue[] = [];
 
   if (!source) {
-    return { styles, cues, svgCues, diagnostics };
+    return { styles, cues, svgCues, sceneCues, diagnostics };
   }
 
   // Always decode as UTF-8 and silently strip a leading UTF-8 BOM if present
   const bomStripped = source.charCodeAt(0) === 0xfeff ? source.slice(1) : source;
   if (!bomStripped.trim()) {
-    return { styles, cues, svgCues, diagnostics };
+    return { styles, cues, svgCues, sceneCues, diagnostics };
   }
 
   const cleaned = stripCommentsPreserveLines(bomStripped);
@@ -1533,8 +1598,25 @@ export function parseCsSubSource(
     headerLine: number;
   }
 
+  interface RawSceneRecord {
+    id: string;
+    classAttr?: string;
+    startMs: number;
+    endMs: number;
+    headerLine: number;
+  }
+
   const rawCues: RawCueRecord[] = [];
+  // Shared by <span>, <svg>, and <scene> cues
+  const usedIds = new Set<string>();
+  const claimId = (wanted: string, ordinal: number): string => {
+    let id = wanted;
+    for (let n = ordinal; usedIds.has(id); n++) id = `${wanted}-${n}`;
+    usedIds.add(id);
+    return id;
+  };
   const rawSvgs: RawSvgRecord[] = [];
+  const rawScenes: RawSceneRecord[] = [];
   const rawCssBlocks: RawCssBlock[] = [];
   const keyframes: Record<string, KeyframeStop[]> = {};
   const fontFaces: FontFaceRule[] = [];
@@ -1646,7 +1728,7 @@ export function parseCsSubSource(
       const bodyContent = cleaned.slice(topTagRe.lastIndex, bodyEnd);
       const bodyBaseOffset = topTagRe.lastIndex;
 
-      const bodyTagRe = /<\s*(\/?)\s*(span|svg)\b([^>]*)>/gi;
+      const bodyTagRe = /<\s*(\/?)\s*(span|svg|scene)\b([^>]*)>/gi;
       let bPos = 0;
 
       while (bPos < bodyContent.length) {
@@ -1657,7 +1739,7 @@ export function parseCsSubSource(
           if (stray) {
             diagnostics.push({
               line: lineNumberAt(cleaned, bodyBaseOffset + bPos),
-              message: `Unexpected text inside <body> outside <span>/<svg>: "${stray.slice(0, 40)}"`,
+              message: `Unexpected text inside <body> outside <span>/<svg>/<scene>: "${stray.slice(0, 40)}"`,
               severity: 'warning',
             });
           }
@@ -1668,7 +1750,7 @@ export function parseCsSubSource(
         if (preText) {
           diagnostics.push({
             line: lineNumberAt(cleaned, bodyBaseOffset + bPos),
-            message: `Unexpected text inside <body> outside <span>/<svg>: "${preText.slice(0, 40)}"`,
+            message: `Unexpected text inside <body> outside <span>/<svg>/<scene>: "${preText.slice(0, 40)}"`,
             severity: 'warning',
           });
         }
@@ -1692,7 +1774,9 @@ export function parseCsSubSource(
         const nextElOrClose =
           elTag === 'span'
             ? /<\s*(\/?)\s*span\b[^>]*>/gi
-            : /<\s*(\/?)\s*svg\b[^>]*>/gi;
+            : elTag === 'svg'
+              ? /<\s*(\/?)\s*svg\b[^>]*>/gi
+              : /<\s*(\/?)\s*scene\b[^>]*>/gi;
         nextElOrClose.lastIndex = elBodyStart;
         const closeElMatch = nextElOrClose.exec(bodyContent);
 
@@ -1761,10 +1845,7 @@ export function parseCsSubSource(
 
           const fallbackId = `svg#${String(rawSvgs.length + 1).padStart(3, '0')}`;
           const explicitId = attrs.id?.trim();
-          let svgId = explicitId || fallbackId;
-          if (rawSvgs.some((c) => c.id === svgId) || rawCues.some((c) => c.id === svgId)) {
-            svgId = `${svgId}-${rawSvgs.length + 1}`;
-          }
+          const svgId = claimId(explicitId || fallbackId, rawSvgs.length + 1);
 
           rawSvgs.push({
             id: svgId,
@@ -1772,6 +1853,48 @@ export function parseCsSubSource(
             startMs,
             endMs,
             layerOverride,
+            headerLine: elLine,
+          });
+          continue;
+        }
+
+        if (elTag === 'scene') {
+          let timeStr: string | null = null;
+          let timeLine = elLine;
+
+          for (let lIdx = 0; lIdx < innerLines.length; lIdx++) {
+            const trimmedLine = innerLines[lIdx].trim();
+            if (!trimmedLine) continue;
+            const propMatch = trimmedLine.match(/^time\s*=\s*(.+)$/i);
+            if (propMatch) {
+              timeStr = propMatch[1].trim();
+              timeLine = elLine + lIdx;
+            }
+          }
+
+          let startMs = 0;
+          let endMs = 3000;
+          if (timeStr !== null) {
+            const parsedTime = parseTimeValue(timeStr, timeLine, diagnostics);
+            startMs = parsedTime.startMs;
+            endMs = parsedTime.endMs;
+          } else {
+            diagnostics.push({
+              line: elLine,
+              message: 'Canvas <scene> cue is missing a "time = ..." declaration',
+              severity: 'warning',
+            });
+          }
+
+          const fallbackId = `scene#${String(rawScenes.length + 1).padStart(3, '0')}`;
+          const explicitId = attrs.id?.trim();
+          const sceneId = claimId(explicitId || fallbackId, rawScenes.length + 1);
+
+          rawScenes.push({
+            id: sceneId,
+            classAttr: attrs.class,
+            startMs,
+            endMs,
             headerLine: elLine,
           });
           continue;
@@ -1902,10 +2025,7 @@ export function parseCsSubSource(
 
         const fallbackId = `cue#${String(rawCues.length + 1).padStart(3, '0')}`;
         const explicitId = attrs.id?.trim();
-        let cueId = explicitId || fallbackId;
-        if (rawCues.some((c) => c.id === cueId) || rawSvgs.some((c) => c.id === cueId)) {
-          cueId = `${cueId}-${rawCues.length + 1}`;
-        }
+        const cueId = claimId(explicitId || fallbackId, rawCues.length + 1);
 
         rawCues.push({
           id: cueId,
@@ -1963,7 +2083,7 @@ export function parseCsSubSource(
 
   for (const blk of rawCssBlocks) {
     if (blk.selector === 'body') continue;
-    const existing = styles[blk.selector];
+    const existing = hasStyle(styles, blk.selector) ? styles[blk.selector] : undefined;
     const rule: StyleRule = existing
       ? { ...existing }
       : { ...styles.body, selector: blk.selector };
@@ -2062,6 +2182,24 @@ export function parseCsSubSource(
     });
   }
 
+  for (const rsc of rawScenes) {
+    const { resolved, unknownClass } = resolveStyleSelector(rsc.classAttr, styles);
+    if (unknownClass) {
+      diagnostics.push({
+        line: rsc.headerLine,
+        message: `Unknown CSS selector "${unknownClass}" on <scene>, falling back to body`,
+        severity: 'warning',
+      });
+    }
+
+    sceneCues.push({
+      id: rsc.id,
+      startMs: rsc.startMs,
+      endMs: rsc.endMs,
+      selector: resolved,
+    });
+  }
+
   if (!sawBody && cleaned.trim().length > 0) {
     diagnostics.push({
       line: 1,
@@ -2077,10 +2215,15 @@ export function parseCsSubSource(
     });
   }
 
+  // Release the line index
+  indexedText = '';
+  newlineOffsets = [];
+
   return {
     styles,
     cues,
     svgCues,
+    sceneCues: sceneCues.length > 0 ? sceneCues : undefined,
     keyframes,
     fontFaces: fontFaces.length > 0 ? fontFaces : undefined,
     diagnostics,
@@ -2507,7 +2650,11 @@ function applyStyleProp(
       break;
     }
     case 'transform': {
-      const t3d = parseCssTransform3D(val, 1920, 1080, rule.fontSize);
+      const warnings: string[] = [];
+      const t3d = parseCssTransform3D(val, 1920, 1080, rule.fontSize, warnings);
+      for (const message of warnings) {
+        diagnostics.push({ line: lineNum, message, severity: 'warning' });
+      }
       if (t3d !== null) {
         rule.transform3d = t3d;
       }
@@ -2741,11 +2888,17 @@ export function serializeCsSubDocument(doc: CssSubDocument): string {
 
   type TimelineItem =
     | { kind: 'span'; startMs: number; cue: SubtitleCue }
-    | { kind: 'svg'; startMs: number; svg: SvgCue };
+    | { kind: 'svg'; startMs: number; svg: SvgCue }
+    | { kind: 'scene'; startMs: number; scene: SceneCue };
 
   const items: TimelineItem[] = [
     ...doc.cues.map((cue) => ({ kind: 'span' as const, startMs: cue.startMs, cue })),
     ...(doc.svgCues ?? []).map((svg) => ({ kind: 'svg' as const, startMs: svg.startMs, svg })),
+    ...(doc.sceneCues ?? []).map((scene) => ({
+      kind: 'scene' as const,
+      startMs: scene.startMs,
+      scene,
+    })),
   ].sort((a, b) => a.startMs - b.startMs);
 
   for (const item of items) {
@@ -2794,7 +2947,7 @@ export function serializeCsSubDocument(doc: CssSubDocument): string {
         }
       }
       lines.push('  </span>', '');
-    } else {
+    } else if (item.kind === 'svg') {
       const svg = item.svg;
       const className = svg.selector.startsWith('.')
         ? svg.selector.slice(1)
@@ -2806,6 +2959,15 @@ export function serializeCsSubDocument(doc: CssSubDocument): string {
         lines.push(`    layer = ${svg.layer}`);
       }
       lines.push('  </svg>', '');
+    } else {
+      const sc = item.scene;
+      const className = sc.selector.startsWith('.')
+        ? sc.selector.slice(1)
+        : sc.selector || 'body';
+      const durSec = Math.max(0.1, (sc.endMs - sc.startMs) / 1000).toFixed(3);
+      lines.push(`  <scene id="${sc.id}" class="${className}">`);
+      lines.push(`    time = ${formatTimestampMs(sc.startMs)}, ${durSec}`);
+      lines.push('  </scene>', '');
     }
   }
 

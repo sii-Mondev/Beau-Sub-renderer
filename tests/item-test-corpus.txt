@@ -1,0 +1,349 @@
+================================================================================
+Document Metadata: Doctype and Meta Attributes
+================================================================================
+<doctype csSub>
+<meta charset=utf-8>
+--------------------------------------------------------------------------------
+(source_file
+  (doctype_declaration format: (identifier))
+  (meta_declaration key: (identifier) value: (attr_unquoted)))
+
+================================================================================
+Timed Text Cue: Attributes and Duration
+================================================================================
+<body>
+  <span id="cue#time" class="caption">A timed caption
+    time = 00:02.500, 3.000
+  </span>
+</body>
+--------------------------------------------------------------------------------
+(source_file
+  (body_block
+    (cue_span
+      (attribute name: (identifier) value: (quoted_string))
+      (attribute name: (identifier) value: (quoted_string))
+      text: (cue_text)
+      (cue_property
+        (time_property start: (timestamp) duration: (number))))))
+
+================================================================================
+SVG Cue: Timing and Layer Depth
+================================================================================
+<body>
+  <svg id="svg#sigil" class="spell">
+    time = 00:01.000 -> 00:04.000
+    layer = 3
+  </svg>
+</body>
+--------------------------------------------------------------------------------
+(source_file
+  (body_block
+    (cue_svg
+      (attribute name: (identifier) value: (quoted_string))
+      (attribute name: (identifier) value: (quoted_string))
+      (svg_property
+        (time_property start: (timestamp) end: (timestamp)))
+      (svg_property (layer_property depth: (signed_number))))))
+
+================================================================================
+Karaoke and Ruby: Syllable Counts, Durations, and Annotation
+================================================================================
+<body>
+  <span id="cue#karaoke">日本語テスト
+    time = 00:05.000, 2.000
+    syllable = 2 2
+    syllabletime = 0.8 1.2
+    ruby = にほん ご
+  </span>
+</body>
+--------------------------------------------------------------------------------
+(source_file
+  (body_block
+    (cue_span
+      (attribute name: (identifier) value: (quoted_string))
+      text: (cue_text)
+      (cue_property (time_property start: (timestamp) duration: (number)))
+      (cue_property (syllable_property count: (integer) count: (integer)))
+      (cue_property (syllabletime_property duration: (number) duration: (number)))
+      (cue_property (ruby_property annotation: (ruby_annotation) annotation: (ruby_annotation))))))
+
+================================================================================
+Per-Word Format Tokens
+================================================================================
+<body>
+  <span id="cue#format">A formatted line
+    format = 1:b 2:iu
+  </span>
+</body>
+--------------------------------------------------------------------------------
+(source_file
+  (body_block
+    (cue_span
+      (attribute name: (identifier) value: (quoted_string))
+      text: (cue_text)
+      (cue_property (format_property entry: (format_token) entry: (format_token))))))
+
+================================================================================
+CSS SVG Path Shape and Transform-Ready Style
+================================================================================
+<styles>
+.spell-path {
+  shape: path;
+  view-box: 0 0 200 200;
+  d: M 10 10 L 100 190 Z;
+  fill: none;
+  stroke: #fff2a6;
+  transform: rotate(45deg) scale(1.2);
+  transform-origin: center;
+}
+</styles>
+--------------------------------------------------------------------------------
+(source_file
+  (styles_block
+    (css_rule
+      selector: (css_selector)
+      (css_declaration property: (css_property_name) value: (css_value))
+      (css_declaration property: (css_property_name) value: (css_value))
+      (css_declaration property: (css_property_name) value: (css_value))
+      (css_declaration property: (css_property_name) value: (css_value))
+      (css_declaration property: (css_property_name) value: (css_value))
+      (css_declaration property: (css_property_name) value: (css_value))
+      (css_declaration property: (css_property_name) value: (css_value)))))
+
+================================================================================
+Font Face Declaration
+================================================================================
+<styles>
+@font-face {
+  font-family: "SigilDisplay";
+  src: url("sigil.woff2");
+  font-weight: 700;
+}
+</styles>
+--------------------------------------------------------------------------------
+(source_file
+  (styles_block
+    (font_face_rule
+      (css_declaration property: (css_property_name) value: (css_value))
+      (css_declaration property: (css_property_name) value: (css_value))
+      (css_declaration property: (css_property_name) value: (css_value)))))
+
+================================================================================
+Keyframes and Multi-Track Animation
+================================================================================
+<styles>
+.spell-cue {
+  animation: spell-draw 2s linear both, spell-turn 2s ease-out both;
+  transform-origin: center;
+}
+@keyframes spell-turn {
+  from { transform: rotate(0deg); }
+  100% { transform: rotate(360deg); }
+}
+</styles>
+--------------------------------------------------------------------------------
+(source_file
+  (styles_block
+    (css_rule
+      selector: (css_selector)
+      (css_declaration property: (css_property_name) value: (css_value))
+      (css_declaration property: (css_property_name) value: (css_value)))
+    (keyframes_rule
+      name: (identifier)
+      (keyframe_block
+        selector: (keyframe_selector)
+        (css_declaration property: (css_property_name) value: (css_value)))
+      (keyframe_block
+        selector: (keyframe_selector)
+        (css_declaration property: (css_property_name) value: (css_value))))))
+
+================================================================================
+Malformed Cue: Missing Closing Span Must Error
+:error
+================================================================================
+<body>
+  <span class="broken">Missing close
+</body>
+--------------------------------------------------------------------------------
+(ERROR)
+
+================================================================================
+Malformed Cue: Missing Closing SVG Must Error
+:error
+================================================================================
+<body>
+  <svg id="svg#broken">
+    time = 00:01.000, 2.000
+</body>
+--------------------------------------------------------------------------------
+(ERROR)
+
+================================================================================
+Leading Comment and Forgiving Doctype / Self-Closing Meta
+================================================================================
+/* header comment */
+<!DOCTYPE = "csSub" />
+<meta charset="utf-8" lang='en' />
+--------------------------------------------------------------------------------
+(source_file
+  (comment)
+  (doctype_declaration format: (quoted_string))
+  (meta_declaration
+    key: (identifier) value: (quoted_string)
+    key: (identifier) value: (quoted_string)))
+
+================================================================================
+Timed Text Cue: Arrow Timestamp Range with Hours and Equals in Text
+================================================================================
+<body>
+  <span id='cue#arrow' class='body Vertical'>Line with = equals
+    time = 01:02:03.450 -> 01:02:07.000
+  </span>
+</body>
+--------------------------------------------------------------------------------
+(source_file
+  (body_block
+    (cue_span
+      (attribute name: (identifier) value: (quoted_string))
+      (attribute name: (identifier) value: (quoted_string))
+      text: (cue_text)
+      (cue_property
+        (time_property start: (timestamp) end: (timestamp))))))
+
+================================================================================
+Multiline Cue Text Lines Before Timing Property
+================================================================================
+<body>
+  <span id="cue#multi" class="body">First line
+    Second line
+    time = 00:01.000, 2.500
+  </span>
+</body>
+--------------------------------------------------------------------------------
+(source_file
+  (body_block
+    (cue_span
+      (attribute name: (identifier) value: (quoted_string))
+      (attribute name: (identifier) value: (quoted_string))
+      text: (cue_text)
+      text: (cue_text)
+      (cue_property
+        (time_property start: (timestamp) duration: (number))))))
+
+================================================================================
+Fuzzy Syllable Aliases and Ignored Malformed Tokens
+================================================================================
+<body>
+  <span id="cue#typo" class="body">Hello world
+    time = 00:01.000, 2.000
+    sylable = 5 bad 5
+    syllabel_time = 0.8 oops 1.2
+  </span>
+</body>
+--------------------------------------------------------------------------------
+(source_file
+  (body_block
+    (cue_span
+      (attribute name: (identifier) value: (quoted_string))
+      (attribute name: (identifier) value: (quoted_string))
+      text: (cue_text)
+      (cue_property (time_property start: (timestamp) duration: (number)))
+      (cue_property (syllable_property count: (integer) (ignored_syllable_token) count: (integer)))
+      (cue_property (syllabletime_property duration: (number) (ignored_syllable_token) duration: (number))))))
+
+================================================================================
+SVG Cue: Negative Fractional Z-Index Layer Alias
+================================================================================
+<body>
+  <svg id="svg#bg" class="backdrop">
+    time = 00:00.000, 5.000
+    z-index = -2.5
+  </svg>
+</body>
+--------------------------------------------------------------------------------
+(source_file
+  (body_block
+    (cue_svg
+      (attribute name: (identifier) value: (quoted_string))
+      (attribute name: (identifier) value: (quoted_string))
+      (svg_property (time_property start: (timestamp) duration: (number)))
+      (svg_property (layer_property depth: (signed_number))))))
+
+================================================================================
+CSS Rule: Comma-Separated Selectors and Optional Trailing Semicolon
+================================================================================
+<styles>
+body, .protagonist, #hero {
+  color: #F4F2ED;
+  outline-width: 3.4
+}
+</styles>
+--------------------------------------------------------------------------------
+(source_file
+  (styles_block
+    (css_rule
+      selector: (css_selector)
+      selector: (css_selector)
+      selector: (css_selector)
+      (css_declaration property: (css_property_name) value: (css_value))
+      (css_declaration property: (css_property_name) value: (css_value)))))
+
+================================================================================
+Keyframes: Comma-Separated Stops with Opacity and Blur Filter
+================================================================================
+<styles>
+@keyframes fade-blur {
+  0%, 12.5% { opacity: 0; filter: blur(4px); }
+  62.5%, to { opacity: 1; filter: blur(0px); }
+}
+</styles>
+--------------------------------------------------------------------------------
+(source_file
+  (styles_block
+    (keyframes_rule
+      name: (identifier)
+      (keyframe_block
+        selector: (keyframe_selector)
+        selector: (keyframe_selector)
+        (css_declaration property: (css_property_name) value: (css_value))
+        (css_declaration property: (css_property_name) value: (css_value)))
+      (keyframe_block
+        selector: (keyframe_selector)
+        selector: (keyframe_selector)
+        (css_declaration property: (css_property_name) value: (css_value))
+        (css_declaration property: (css_property_name) value: (css_value))))))
+
+================================================================================
+Malformed Format Token: Zero Word Index Must Error
+:error
+================================================================================
+<body>
+  <span id="cue#badfmt">Bad format index
+    format = 0:b
+  </span>
+</body>
+--------------------------------------------------------------------------------
+(ERROR)
+
+================================================================================
+Malformed Time Property: Missing Range Separator Must Error
+:error
+================================================================================
+<body>
+  <span id="cue#badtime">Missing separator
+    time = 00:01.000 2.000
+  </span>
+</body>
+--------------------------------------------------------------------------------
+(ERROR)
+
+================================================================================
+Malformed CSS Rule: Unclosed Block Must Error
+:error
+================================================================================
+<styles>
+.unclosed {
+  color: #FFFFFF;
+</styles>
+--------------------------------------------------------------------------------
+(ERROR)

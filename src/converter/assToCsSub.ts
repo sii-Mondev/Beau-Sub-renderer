@@ -17,7 +17,7 @@ import type {
   SvgCue,
   VerticalAlign,
   WordFormatFlags,
-} from '../types/subtitle';
+} from '../types/subtitleModel';
 import { compileAssCueToCss } from './assCueCssCompiler';
 import {
   cleanFontName,

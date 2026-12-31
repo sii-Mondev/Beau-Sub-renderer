@@ -3,7 +3,7 @@ import type {
   CustomFontSource,
   FontFaceRule,
   LoadedCustomFont,
-} from '../types/subtitle';
+} from '../types/subtitleModel';
 
 export interface FontPipelineTarget {
   registerCustomFont: (family: string, buffer: ArrayBuffer) => boolean;

@@ -1,4 +1,4 @@
-import type { AudioBandLevels, AudioSourceMode } from '../types/subtitle';
+import type { AudioBandLevels, AudioSourceMode } from '../types/subtitleModel';
 
 const EMPTY_BANDS: AudioBandLevels = { bass: 0, mid: 0, treble: 0, rms: 0 };
 
