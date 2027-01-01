@@ -10,7 +10,6 @@ import {
 import {
   CANVAS_SCENE_PRESETS,
   groupCueEffectPresets,
-  isLightSpellEffect,
 } from '../engine/effectPresetRegistry';
 import {
   buildAutoWordSyllables,
@@ -874,14 +873,7 @@ export const CueListPanel: React.FC<CueListPanelProps> = ({
                     <span>{st?.effect}</span>
                   </div>
                   <p className="truncate text-sm font-medium text-[#141413]">
-                    {cue.syllables.map((s) => s.text).join('') ||
-                      (isLightSpellEffect(st?.effect) ? (
-                        <span className="font-mono text-xs text-[#B45309]">
-                          ({st?.effect} · empty text)
-                        </span>
-                      ) : (
-                        '(empty)'
-                      ))}
+                    {cue.syllables.map((s) => s.text).join('') || '(empty)'}
                   </p>
                 </div>
                 {isLive && (

@@ -114,7 +114,12 @@ test('format detection, family derivation, and font src URL safety', () => {
   assert.equal(isSafeFontSrcUrl('blob:https://example.com/1234'), true);
   assert.equal(isSafeFontSrcUrl('data:font/ttf;base64,AAAA'), true);
 
+  assert.equal(isSafeFontSrcUrl('fonts/local.ttf'), true);
   assert.equal(isSafeFontSrcUrl('javascript:alert(1)'), false);
+  assert.equal(isSafeFontSrcUrl('java\tscript:alert(1)'), false);
+  assert.equal(isSafeFontSrcUrl('java\nscript:alert(1)'), false);
+  assert.equal(isSafeFontSrcUrl('\\\\evil.example.com\\font.ttf'), false);
+  assert.equal(isSafeFontSrcUrl('\\/evil.example.com/font.ttf'), false);
   assert.equal(isSafeFontSrcUrl('//evil.example.com/font.ttf'), false);
   assert.equal(isSafeFontSrcUrl('file:///etc/passwd'), false);
   assert.equal(isSafeFontSrcUrl(''), false);

@@ -26,7 +26,6 @@
   },
   "exclude": [
     "dist",
-    "aiStudio-branch",
-    "src/parser/csSubParser claude refactored.ts"
+    "aiStudio-branch"
   ]
 }

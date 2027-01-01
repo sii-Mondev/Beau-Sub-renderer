@@ -5,7 +5,7 @@ import {
 import {
   CUE_EFFECT_IDS,
   SCENE_EFFECT_IDS,
-} from '../engine/effectPresets';
+} from '../engine/effectPresetRegistry';
 import {
   hasActive3DTransform,
   interpolateTransform3D,
@@ -26,6 +26,7 @@ import type {
   KaraokeSyllable,
   KeyframeStop,
   ParseDiagnostic,
+  SceneCue,
   SceneEffectId,
   StyleRule,
   SubtitleCue,
@@ -35,7 +36,7 @@ import type {
   VerticalAlign,
   WordFormatFlags,
   WritingMode,
-} from '../types/subtitle';
+} from '../types/subtitleModel';
 
 function formatTransform3DCss(t: Transform3DState): string {
   const parts: string[] = [];
@@ -1561,15 +1562,16 @@ export function parseCsSubSource(
   };
   const cues: SubtitleCue[] = [];
   const svgCues: SvgCue[] = [];
+  const sceneCues: SceneCue[] = [];
 
   if (!source) {
-    return { styles, cues, svgCues, diagnostics };
+    return { styles, cues, svgCues, sceneCues, diagnostics };
   }
 
   // Always decode as UTF-8 and silently strip a leading UTF-8 BOM if present
   const bomStripped = source.charCodeAt(0) === 0xfeff ? source.slice(1) : source;
   if (!bomStripped.trim()) {
-    return { styles, cues, svgCues, diagnostics };
+    return { styles, cues, svgCues, sceneCues, diagnostics };
   }
 
   const cleaned = stripCommentsPreserveLines(bomStripped);
@@ -1596,8 +1598,16 @@ export function parseCsSubSource(
     headerLine: number;
   }
 
+  interface RawSceneRecord {
+    id: string;
+    classAttr?: string;
+    startMs: number;
+    endMs: number;
+    headerLine: number;
+  }
+
   const rawCues: RawCueRecord[] = [];
-  // Shared by <span> and <svg> cues
+  // Shared by <span>, <svg>, and <scene> cues
   const usedIds = new Set<string>();
   const claimId = (wanted: string, ordinal: number): string => {
     let id = wanted;
@@ -1606,6 +1616,7 @@ export function parseCsSubSource(
     return id;
   };
   const rawSvgs: RawSvgRecord[] = [];
+  const rawScenes: RawSceneRecord[] = [];
   const rawCssBlocks: RawCssBlock[] = [];
   const keyframes: Record<string, KeyframeStop[]> = {};
   const fontFaces: FontFaceRule[] = [];
@@ -1717,7 +1728,7 @@ export function parseCsSubSource(
       const bodyContent = cleaned.slice(topTagRe.lastIndex, bodyEnd);
       const bodyBaseOffset = topTagRe.lastIndex;
 
-      const bodyTagRe = /<\s*(\/?)\s*(span|svg)\b([^>]*)>/gi;
+      const bodyTagRe = /<\s*(\/?)\s*(span|svg|scene)\b([^>]*)>/gi;
       let bPos = 0;
 
       while (bPos < bodyContent.length) {
@@ -1728,7 +1739,7 @@ export function parseCsSubSource(
           if (stray) {
             diagnostics.push({
               line: lineNumberAt(cleaned, bodyBaseOffset + bPos),
-              message: `Unexpected text inside <body> outside <span>/<svg>: "${stray.slice(0, 40)}"`,
+              message: `Unexpected text inside <body> outside <span>/<svg>/<scene>: "${stray.slice(0, 40)}"`,
               severity: 'warning',
             });
           }
@@ -1739,7 +1750,7 @@ export function parseCsSubSource(
         if (preText) {
           diagnostics.push({
             line: lineNumberAt(cleaned, bodyBaseOffset + bPos),
-            message: `Unexpected text inside <body> outside <span>/<svg>: "${preText.slice(0, 40)}"`,
+            message: `Unexpected text inside <body> outside <span>/<svg>/<scene>: "${preText.slice(0, 40)}"`,
             severity: 'warning',
           });
         }
@@ -1763,7 +1774,9 @@ export function parseCsSubSource(
         const nextElOrClose =
           elTag === 'span'
             ? /<\s*(\/?)\s*span\b[^>]*>/gi
-            : /<\s*(\/?)\s*svg\b[^>]*>/gi;
+            : elTag === 'svg'
+              ? /<\s*(\/?)\s*svg\b[^>]*>/gi
+              : /<\s*(\/?)\s*scene\b[^>]*>/gi;
         nextElOrClose.lastIndex = elBodyStart;
         const closeElMatch = nextElOrClose.exec(bodyContent);
 
@@ -1840,6 +1853,48 @@ export function parseCsSubSource(
             startMs,
             endMs,
             layerOverride,
+            headerLine: elLine,
+          });
+          continue;
+        }
+
+        if (elTag === 'scene') {
+          let timeStr: string | null = null;
+          let timeLine = elLine;
+
+          for (let lIdx = 0; lIdx < innerLines.length; lIdx++) {
+            const trimmedLine = innerLines[lIdx].trim();
+            if (!trimmedLine) continue;
+            const propMatch = trimmedLine.match(/^time\s*=\s*(.+)$/i);
+            if (propMatch) {
+              timeStr = propMatch[1].trim();
+              timeLine = elLine + lIdx;
+            }
+          }
+
+          let startMs = 0;
+          let endMs = 3000;
+          if (timeStr !== null) {
+            const parsedTime = parseTimeValue(timeStr, timeLine, diagnostics);
+            startMs = parsedTime.startMs;
+            endMs = parsedTime.endMs;
+          } else {
+            diagnostics.push({
+              line: elLine,
+              message: 'Canvas <scene> cue is missing a "time = ..." declaration',
+              severity: 'warning',
+            });
+          }
+
+          const fallbackId = `scene#${String(rawScenes.length + 1).padStart(3, '0')}`;
+          const explicitId = attrs.id?.trim();
+          const sceneId = claimId(explicitId || fallbackId, rawScenes.length + 1);
+
+          rawScenes.push({
+            id: sceneId,
+            classAttr: attrs.class,
+            startMs,
+            endMs,
             headerLine: elLine,
           });
           continue;
@@ -2127,6 +2182,24 @@ export function parseCsSubSource(
     });
   }
 
+  for (const rsc of rawScenes) {
+    const { resolved, unknownClass } = resolveStyleSelector(rsc.classAttr, styles);
+    if (unknownClass) {
+      diagnostics.push({
+        line: rsc.headerLine,
+        message: `Unknown CSS selector "${unknownClass}" on <scene>, falling back to body`,
+        severity: 'warning',
+      });
+    }
+
+    sceneCues.push({
+      id: rsc.id,
+      startMs: rsc.startMs,
+      endMs: rsc.endMs,
+      selector: resolved,
+    });
+  }
+
   if (!sawBody && cleaned.trim().length > 0) {
     diagnostics.push({
       line: 1,
@@ -2150,6 +2223,7 @@ export function parseCsSubSource(
     styles,
     cues,
     svgCues,
+    sceneCues: sceneCues.length > 0 ? sceneCues : undefined,
     keyframes,
     fontFaces: fontFaces.length > 0 ? fontFaces : undefined,
     diagnostics,
@@ -2814,11 +2888,17 @@ export function serializeCsSubDocument(doc: CssSubDocument): string {
 
   type TimelineItem =
     | { kind: 'span'; startMs: number; cue: SubtitleCue }
-    | { kind: 'svg'; startMs: number; svg: SvgCue };
+    | { kind: 'svg'; startMs: number; svg: SvgCue }
+    | { kind: 'scene'; startMs: number; scene: SceneCue };
 
   const items: TimelineItem[] = [
     ...doc.cues.map((cue) => ({ kind: 'span' as const, startMs: cue.startMs, cue })),
     ...(doc.svgCues ?? []).map((svg) => ({ kind: 'svg' as const, startMs: svg.startMs, svg })),
+    ...(doc.sceneCues ?? []).map((scene) => ({
+      kind: 'scene' as const,
+      startMs: scene.startMs,
+      scene,
+    })),
   ].sort((a, b) => a.startMs - b.startMs);
 
   for (const item of items) {
@@ -2867,7 +2947,7 @@ export function serializeCsSubDocument(doc: CssSubDocument): string {
         }
       }
       lines.push('  </span>', '');
-    } else {
+    } else if (item.kind === 'svg') {
       const svg = item.svg;
       const className = svg.selector.startsWith('.')
         ? svg.selector.slice(1)
@@ -2879,6 +2959,15 @@ export function serializeCsSubDocument(doc: CssSubDocument): string {
         lines.push(`    layer = ${svg.layer}`);
       }
       lines.push('  </svg>', '');
+    } else {
+      const sc = item.scene;
+      const className = sc.selector.startsWith('.')
+        ? sc.selector.slice(1)
+        : sc.selector || 'body';
+      const durSec = Math.max(0.1, (sc.endMs - sc.startMs) / 1000).toFixed(3);
+      lines.push(`  <scene id="${sc.id}" class="${className}">`);
+      lines.push(`    time = ${formatTimestampMs(sc.startMs)}, ${durSec}`);
+      lines.push('  </scene>', '');
     }
   }
 

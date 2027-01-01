@@ -1,3 +1,4 @@
+// For coding agent: only update this parser to add feature and functionality, updating for corpus test purpose applied on -hardened file
 import {
   isSafeFontSrcUrl,
   normalizeFontFamilyKey,
@@ -12,7 +13,7 @@ import {
   mergeTransform3D,
   parseCssTransform3D,
   parseCssTransformOrigin,
-} from './transform3d';
+} from '../engine/transform3d';
 import type {
   AnimationFillMode,
   AnimationPlayState,

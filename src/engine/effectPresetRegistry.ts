@@ -93,12 +93,6 @@ export const CUE_EFFECT_PRESETS: readonly EffectPresetMeta[] = [
   { id: 'lower-third', label: 'lower-third', scope: 'cue', subgroup: '3D & Cinematic', summary: 'Broadcast lower-third slide from left' },
   { id: 'star-wars-scroll', label: 'star-wars-scroll', scope: 'cue', subgroup: '3D & Cinematic', summary: 'Deep perspective Star Wars-style crawl' },
   { id: 'end-credits-scroll', label: 'end-credits-scroll', scope: 'cue', subgroup: '3D & Cinematic', summary: 'Full-height vertical end-credits scroll' },
-
-  // Light Spell (4 animated geometric SVG preset effects)
-  { id: 'light-spell-gemini', label: 'light-spell-gemini', scope: 'cue', subgroup: 'Light Spell', summary: 'Hand-drawn ink-to-light 3-axis sigil (6.0s)' },
-  { id: 'light-element-2-axis', label: 'light-element-2-axis', scope: 'cue', subgroup: 'Light Spell', summary: 'Two-axis crossbeam light mandala' },
-  { id: 'light-element-3-axis', label: 'light-element-3-axis', scope: 'cue', subgroup: 'Light Spell', summary: 'Three-axis triangular prism light array' },
-  { id: 'light-element-4-axis', label: 'light-element-4-axis', scope: 'cue', subgroup: 'Light Spell', summary: 'Four-axis compass starlight seal' },
 ];
 
 export function getPresetDefaultDurationMs(
@@ -119,6 +113,12 @@ export const CANVAS_SCENE_PRESETS: readonly EffectPresetMeta[] = [
   { id: 'hearts', label: 'hearts', scope: 'canvas', subgroup: 'Atmospheric & Overlay', summary: 'Floating rising heart silhouettes' },
   { id: 'matrix', label: 'matrix', scope: 'canvas', subgroup: 'Atmospheric & Overlay', summary: 'Vertical digital rain scan columns' },
   { id: 'old-movie', label: 'old-movie', scope: 'canvas', subgroup: 'Atmospheric & Overlay', summary: 'Film vignette, grain, flicker, and scratches' },
+
+  // Light Spell (4 animated geometric SVG canvas-wide overlays)
+  { id: 'light-spell-gemini', label: 'light-spell-gemini', scope: 'canvas', subgroup: 'Light Spell', summary: 'Hand-drawn ink-to-light 3-axis sigil (6.0s)' },
+  { id: 'light-element-2-axis', label: 'light-element-2-axis', scope: 'canvas', subgroup: 'Light Spell', summary: 'Two-axis crossbeam light mandala' },
+  { id: 'light-element-3-axis', label: 'light-element-3-axis', scope: 'canvas', subgroup: 'Light Spell', summary: 'Three-axis triangular prism light array' },
+  { id: 'light-element-4-axis', label: 'light-element-4-axis', scope: 'canvas', subgroup: 'Light Spell', summary: 'Four-axis compass starlight seal' },
 ];
 
 export const ALL_EFFECT_PRESETS: readonly EffectPresetMeta[] = [
@@ -142,7 +142,7 @@ export const LIGHT_SPELL_EFFECT_IDS = new Set<LightSpellEffectId>([
 ]);
 
 export function isLightSpellEffect(
-  effect: EffectId | undefined
+  effect: SceneEffectId | undefined
 ): effect is LightSpellEffectId {
   return Boolean(effect && LIGHT_SPELL_EFFECT_IDS.has(effect as LightSpellEffectId));
 }
@@ -157,6 +157,10 @@ export const SCENE_EFFECT_INDEX: Record<SceneEffectId, number> = {
   hearts: 6,
   matrix: 7,
   'old-movie': 8,
+  'light-spell-gemini': 9,
+  'light-element-2-axis': 10,
+  'light-element-3-axis': 11,
+  'light-element-4-axis': 12,
 };
 
 export const CUE_EFFECT_SUBGROUP_ORDER: readonly EffectSubgroup[] = [
@@ -166,7 +170,6 @@ export const CUE_EFFECT_SUBGROUP_ORDER: readonly EffectSubgroup[] = [
   'Word & Karaoke',
   'Stylized & Glitch',
   '3D & Cinematic',
-  'Light Spell',
   'SVG Vector',
 ];
 
@@ -218,6 +221,31 @@ export function resolveActiveSceneEffect(
     };
   }
   return { effect: 'none', intensity: 1, speed: 1 };
+}
+
+/**
+ * Returns the start timestamp (ms) of the active canvas-wide scene source
+ * using the same precedence as `resolveActiveSceneEffect`.
+ * Timed `<scene>` and dialog cues return their `startMs`; global `body` returns 0.
+ */
+export function resolveActiveSceneStartMs(
+  activeCues: SubtitleCue[],
+  styles: Record<string, StyleRule>,
+  activeSceneCues: SceneCue[] = []
+): number {
+  for (const sceneCue of activeSceneCues) {
+    const st = styles[sceneCue.selector];
+    if (st?.sceneEffect && st.sceneEffect !== 'none') {
+      return sceneCue.startMs;
+    }
+  }
+  for (const cue of activeCues) {
+    const st = styles[cue.selector];
+    if (st?.sceneEffect && st.sceneEffect !== 'none') {
+      return cue.startMs;
+    }
+  }
+  return 0;
 }
 
 /**

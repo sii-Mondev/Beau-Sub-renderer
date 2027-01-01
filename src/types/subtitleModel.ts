@@ -56,12 +56,7 @@ export type EffectId =
   | 'cinematic-title'
   | 'lower-third'
   | 'star-wars-scroll'
-  | 'end-credits-scroll'
-  // Light Spell (4)
-  | 'light-spell-gemini'
-  | 'light-element-2-axis'
-  | 'light-element-3-axis'
-  | 'light-element-4-axis';
+  | 'end-credits-scroll';
 
 export type LightSpellEffectId =
   | 'light-spell-gemini'
@@ -78,7 +73,11 @@ export type SceneEffectId =
   | 'confetti'
   | 'hearts'
   | 'matrix'
-  | 'old-movie';
+  | 'old-movie'
+  | 'light-spell-gemini'
+  | 'light-element-2-axis'
+  | 'light-element-3-axis'
+  | 'light-element-4-axis';
 
 export type SvgShapeType = 'none' | 'rect' | 'circle' | 'ellipse' | 'polygon' | 'path';
 
@@ -90,11 +89,15 @@ export type BackdropPattern =
 
 export type ResolutionPreset = '1080p' | '720p';
 
-export type BottomWorkspaceTab = 'prototype' | 'grammar';
+export type BottomWorkspaceTab = 'prototype' | 'grammar' | 'export';
 
-export type StudioView = 'studio' | 'shaders' | 'ass-converter' | 'source';
+export type StudioView = 'studio' | 'shaders';
+
+export type ExportView = 'ass-converter' | 'source';
 
 export type GrammarLabTab = 'results' | 'corpus' | 'probe' | 'corpus-prep';
+
+export type GrammarParserEngine = 'hardened' | 'main' | 'dsl';
 
 export type AnimationTimingFunction =
   | 'linear'

@@ -130,10 +130,6 @@ const EFFECT_MAP: Record<EffectId, number> = {
   'lower-third': 4,
   'star-wars-scroll': 5,
   'end-credits-scroll': 0,
-  'light-spell-gemini': 0,
-  'light-element-2-axis': 0,
-  'light-element-3-axis': 0,
-  'light-element-4-axis': 0,
 };
 
 function clamp01(v: number): number {

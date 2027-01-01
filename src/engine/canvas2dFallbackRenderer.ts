@@ -8,11 +8,18 @@ import type {
   AudioBandLevels,
   BackdropPattern,
   KeyframeStop,
+  LightSpellEffectId,
+  SceneCue,
   StyleRule,
   SubtitleCue,
   SvgCue,
   VectorOverlayConfig,
 } from '../types/subtitleModel';
+import {
+  isLightSpellEffect,
+  resolveActiveSceneEffect,
+  resolveActiveSceneStartMs,
+} from './effectPresetRegistry';
 import {
   buildCueCharFormatLookup,
   computeHorizontalRubyPlacements,
@@ -186,6 +193,267 @@ function drawCssSvgShape2D(
   ctx.restore();
 }
 
+function clamp01(v: number): number {
+  return Math.max(0, Math.min(1, Number.isFinite(v) ? v : 0));
+}
+
+function easeOutQuad(x: number): number {
+  const t = clamp01(x);
+  return 1 - (1 - t) * (1 - t);
+}
+
+function easeInOutSmooth(x: number): number {
+  const t = clamp01(x);
+  return t * t * (3 - 2 * t);
+}
+
+function drawSceneLightSpell2D(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  effect: LightSpellEffectId,
+  elapsedSec: number,
+  intensity: number,
+  speed: number
+): void {
+  const clampedIntensity = Math.max(0.2, Math.min(2.5, intensity));
+  const t = Math.max(0, elapsedSec) * Math.max(0.1, Math.min(4, speed));
+
+  ctx.save();
+  ctx.translate(width * 0.5, height * 0.5);
+
+  if (effect === 'light-spell-gemini') {
+    const unitScale = height / 1080;
+    const glowP = easeOutQuad((t - 3.85) / 0.7);
+    let igniteScale = 1;
+    if (glowP > 0) {
+      igniteScale =
+        glowP <= 0.45
+          ? 1 + 0.035 * (glowP / 0.45)
+          : 1.035 - 0.035 * ((glowP - 0.45) / 0.55);
+    }
+    const spinRad = t > 3.95 ? ((((t - 3.95) / 36) * 360) % 360) * (Math.PI / 180) : 0;
+    ctx.scale(unitScale * igniteScale, unitScale * igniteScale);
+    ctx.rotate(spinRad);
+
+    const inkP = easeOutQuad((t - 3.85) / 0.55);
+    const lerp = (a: number, b: number, k: number) => Math.round(a + (b - a) * k);
+    let strokeCol = '#111115';
+    if (inkP > 0 && inkP <= 0.45) {
+      const k = inkP / 0.45;
+      strokeCol = `rgb(${lerp(17, 255, k)}, ${lerp(17, 255, k)}, ${lerp(21, 255, k)})`;
+    } else if (inkP > 0.45) {
+      const k = (inkP - 0.45) / 0.55;
+      strokeCol = `rgb(255, ${lerp(255, 249, k)}, ${lerp(255, 230, k)})`;
+    }
+
+    ctx.strokeStyle = strokeCol;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    if (glowP > 0) {
+      ctx.shadowColor = 'rgba(255, 200, 60, 0.85)';
+      ctx.shadowBlur = Math.min(36, 22 * clampedIntensity);
+    }
+
+    const sigilP = easeInOutSmooth((t - 0.1) / 0.9);
+    const coreP = easeOutQuad((t - 0.7) / 0.5);
+    const dirP = easeInOutSmooth((t - 1.0) / 1.1);
+    const nodesP = easeOutQuad((t - 1.7) / 0.8);
+    const ringP = easeInOutSmooth((t - 2.6) / 1.3);
+
+    const drawDash = (len: number, prog: number) => {
+      ctx.setLineDash([len]);
+      ctx.lineDashOffset = len * (1 - clamp01(prog));
+    };
+
+    ctx.lineWidth = 8;
+    if (sigilP > 0.001) {
+      drawDash(420, sigilP);
+      ctx.beginPath();
+      ctx.moveTo(0, -75);
+      ctx.quadraticCurveTo(12, -12, 75, 0);
+      ctx.quadraticCurveTo(12, 12, 0, 75);
+      ctx.quadraticCurveTo(-12, 12, -75, 0);
+      ctx.quadraticCurveTo(-12, -12, 0, -75);
+      ctx.stroke();
+    }
+    if (coreP > 0.001) {
+      drawDash(120, coreP);
+      ctx.beginPath();
+      ctx.arc(0, 0, 16, -Math.PI * 0.5, -Math.PI * 0.5 + Math.PI * 2);
+      ctx.stroke();
+    }
+    if (dirP > 0.001 || nodesP > 0.001) {
+      for (const deg of [0, 120, 240]) {
+        ctx.save();
+        ctx.rotate((deg * Math.PI) / 180);
+        for (const flip of [1, -1]) {
+          ctx.save();
+          ctx.scale(flip, 1);
+          if (dirP > 0.001) {
+            drawDash(500, dirP);
+            ctx.beginPath();
+            ctx.moveTo(0, -75);
+            ctx.lineTo(0, -290);
+            ctx.moveTo(0, -290);
+            ctx.lineTo(22, -245);
+            ctx.lineTo(0, -225);
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.moveTo(38, -65);
+            ctx.quadraticCurveTo(95, -140, 155, -90);
+            ctx.stroke();
+          }
+          if (nodesP > 0.001) {
+            drawDash(260, nodesP);
+            ctx.beginPath();
+            ctx.arc(0, -185, 22, -Math.PI * 0.5, -Math.PI * 0.5 + Math.PI * 2);
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.moveTo(42, -210);
+            ctx.lineTo(62, -230);
+            ctx.moveTo(65, -195);
+            ctx.lineTo(82, -208);
+            ctx.stroke();
+          }
+          ctx.restore();
+        }
+        ctx.restore();
+      }
+    }
+    if (ringP > 0.001) {
+      ctx.lineWidth = 12;
+      drawDash(2100, ringP);
+      ctx.beginPath();
+      ctx.arc(0, 0, 325, -Math.PI * 0.5, -Math.PI * 0.5 + Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.setLineDash([]);
+    ctx.restore();
+    return;
+  }
+
+  // ChatGPT 2/3/4-axis light element mandalas
+  const axisCount =
+    effect === 'light-element-2-axis' ? 2 : effect === 'light-element-3-axis' ? 3 : 4;
+  const scale = (height * 0.78) / 520;
+  ctx.scale(scale, scale);
+
+  const reveal = Math.min(1, Math.max(0.15, (t % 6) / 0.85));
+  const pulse = 0.82 + 0.18 * Math.sin(t * Math.PI * 1.6);
+  const outerRot = ((t * 24) % 360) * (Math.PI / 180);
+  const innerRot = ((-t * 36) % 360) * (Math.PI / 180);
+  ctx.globalAlpha = Math.min(0.95, (0.42 + 0.36 * pulse) * clampedIntensity);
+  ctx.shadowColor = '#FDE047';
+  ctx.shadowBlur = 10 * Math.min(1.6, clampedIntensity);
+
+  const grad = ctx.createRadialGradient(0, 0, 0, 0, 0, 82 * (0.9 + 0.1 * pulse));
+  grad.addColorStop(0, 'rgba(255,251,235,0.88)');
+  grad.addColorStop(0.45, 'rgba(253,230,138,0.34)');
+  grad.addColorStop(1, 'rgba(245,158,11,0)');
+  ctx.fillStyle = grad;
+  ctx.beginPath();
+  ctx.arc(0, 0, 82 * (0.9 + 0.1 * pulse), 0, Math.PI * 2);
+  ctx.fill();
+
+  const drawPoly = (sides: number, r: number, rotDeg: number) => {
+    ctx.beginPath();
+    for (let i = 0; i < sides; i++) {
+      const a = ((rotDeg + (360 / sides) * i) * Math.PI) / 180;
+      const x = Math.cos(a) * r;
+      const y = Math.sin(a) * r;
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.closePath();
+    ctx.stroke();
+  };
+
+  ctx.save();
+  ctx.rotate(outerRot);
+  ctx.strokeStyle = '#FEF08A';
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  ctx.arc(0, 0, 186, 0, Math.PI * 2 * reveal);
+  ctx.stroke();
+
+  ctx.strokeStyle = '#FFFBEB';
+  ctx.lineWidth = 1.2;
+  ctx.setLineDash([10, 8]);
+  ctx.beginPath();
+  ctx.arc(0, 0, 168, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  for (let i = 0; i < axisCount; i++) {
+    ctx.save();
+    ctx.rotate(((360 / axisCount) * i * Math.PI) / 180);
+    ctx.strokeStyle = '#FFFBEB';
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.moveTo(0, -206);
+    ctx.lineTo(0, -142);
+    ctx.stroke();
+    ctx.fillStyle = '#FEF08A';
+    ctx.beginPath();
+    ctx.arc(0, -186, 5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#FFFBEB';
+    ctx.beginPath();
+    ctx.moveTo(0, -218);
+    ctx.lineTo(5, -204);
+    ctx.lineTo(-5, -204);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+  ctx.restore();
+
+  ctx.save();
+  ctx.rotate(innerRot);
+  ctx.strokeStyle = '#FDE047';
+  ctx.lineWidth = 2.4;
+  drawPoly(axisCount === 2 ? 4 : axisCount === 3 ? 3 : 8, axisCount === 2 ? 118 : axisCount === 3 ? 128 : 124, axisCount === 2 ? 0 : -90);
+  ctx.strokeStyle = '#FFFBEB';
+  ctx.lineWidth = 1.8;
+  drawPoly(axisCount === 3 ? 3 : 4, axisCount === 2 ? 84 : axisCount === 3 ? 128 : 108, axisCount === 3 ? 90 : 45);
+  ctx.strokeStyle = '#FEF08A';
+  ctx.beginPath();
+  ctx.arc(0, 0, 54, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.restore();
+
+  ctx.strokeStyle = '#FFFBEB';
+  ctx.lineWidth = 2.2;
+  for (let i = 0; i < axisCount; i++) {
+    ctx.save();
+    ctx.rotate(((360 / axisCount) * i * Math.PI) / 180 + outerRot * 0.5);
+    ctx.beginPath();
+    ctx.moveTo(0, -22);
+    ctx.lineTo(0, -160 * reveal);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  const starScale = 0.88 + 0.22 * pulse;
+  ctx.rotate(-innerRot * 0.7);
+  ctx.scale(starScale, starScale);
+  ctx.fillStyle = '#FFFBEB';
+  ctx.beginPath();
+  ctx.moveTo(0, -28);
+  ctx.lineTo(6, -6);
+  ctx.lineTo(28, 0);
+  ctx.lineTo(6, 6);
+  ctx.lineTo(0, 28);
+  ctx.lineTo(-6, 6);
+  ctx.lineTo(-28, 0);
+  ctx.lineTo(-6, -6);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.restore();
+}
+
 export interface Canvas2DRenderResult {
   renderedGlyphs: number;
   drawOrder: Array<{ kind: LayerQueueItem['kind']; id: string; layer: number }>;
@@ -208,7 +476,8 @@ export class Canvas2DFallbackRenderer {
       'enabled' | 'svgSource' | 'x' | 'y' | 'scale' | 'opacity' | 'audioScaleReact'
     >,
     activeSvgCues: SvgCue[] = [],
-    keyframes: Record<string, KeyframeStop[]> = {}
+    keyframes: Record<string, KeyframeStop[]> = {},
+    activeSceneCues: SceneCue[] = []
   ): Canvas2DRenderResult {
     const hasStudioOverlay = Boolean(vectorOverlay?.enabled);
     const drawQueue = buildLayerDrawQueue(
@@ -230,6 +499,20 @@ export class Canvas2DFallbackRenderer {
     ctx.clearRect(0, 0, width, height);
     if (debugTestBackdrop) {
       drawBackdrop2D(ctx, width, height, timeMs, pattern, audioBands);
+    }
+
+    const activeScene = resolveActiveSceneEffect(activeCues, styles, activeSceneCues);
+    if (isLightSpellEffect(activeScene.effect)) {
+      const startMs = resolveActiveSceneStartMs(activeCues, styles, activeSceneCues);
+      drawSceneLightSpell2D(
+        ctx,
+        width,
+        height,
+        activeScene.effect,
+        Math.max(0, timeMs - startMs) / 1000,
+        activeScene.intensity,
+        activeScene.speed
+      );
     }
 
     const resScale = height / 1080;

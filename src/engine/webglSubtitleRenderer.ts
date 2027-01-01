@@ -44,6 +44,7 @@ import {
 import {
   SCENE_EFFECT_INDEX,
   resolveActiveSceneEffect,
+  resolveActiveSceneStartMs,
 } from './effectPresetRegistry';
 import type { WasmTextPipeline } from './wasmTextPipeline';
 
@@ -658,10 +659,12 @@ export class WebGLSubtitleRenderer {
 
     const activeScene = resolveActiveSceneEffect(activeCues, styles, activeSceneCues);
     if (activeScene.effect !== 'none' && this.sceneProg) {
+      const sceneStartMs = resolveActiveSceneStartMs(activeCues, styles, activeSceneCues);
+      const sceneTimeSec = Math.max(0, timeMs - sceneStartMs) / 1000;
       gl.useProgram(this.sceneProg);
       gl.bindVertexArray(this.emptyVao);
       gl.uniform2f(gl.getUniformLocation(this.sceneProg, 'u_resolution'), width, height);
-      gl.uniform1f(gl.getUniformLocation(this.sceneProg, 'u_time'), timeMs / 1000);
+      gl.uniform1f(gl.getUniformLocation(this.sceneProg, 'u_time'), sceneTimeSec);
       gl.uniform1i(
         gl.getUniformLocation(this.sceneProg, 'u_sceneEffect'),
         SCENE_EFFECT_INDEX[activeScene.effect] ?? 0

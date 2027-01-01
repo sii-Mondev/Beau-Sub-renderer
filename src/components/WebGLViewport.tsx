@@ -10,7 +10,6 @@ import {
   X,
 } from 'lucide-react';
 import { Canvas2DFallbackRenderer } from '../engine/canvas2dFallbackRenderer';
-import { isLightSpellEffect } from '../engine/effectPresetRegistry';
 import {
   createFallbackRectBitmap,
   rasterizeSvgToRgba,
@@ -27,7 +26,6 @@ import {
   formatTimestampMs,
 } from '../parser/csSubParser';
 import { FontManagerPopover } from './FontManagerPopover';
-import { LightSpellSvgOverlay } from './LightSpellSvgOverlay';
 import type {
   AudioBandLevels,
   BackdropMode,
@@ -391,7 +389,8 @@ export const WebGLViewport: React.FC<WebGLViewportProps> = ({
       audioBands,
       vectorOverlay,
       activeSvgCues,
-      doc.keyframes
+      doc.keyframes,
+      activeSceneCues
     );
     setGlyphCount(fbStats.renderedGlyphs);
   }, [
@@ -440,19 +439,6 @@ export const WebGLViewport: React.FC<WebGLViewportProps> = ({
         isPlaying
       )
     : null;
-
-  const activeLightSpellCue = doc.cues.find((c) => {
-    if (currentTimeMs < c.startMs || currentTimeMs > c.endMs) return false;
-    const st = doc.styles[c.selector] ?? doc.styles.body;
-    return isLightSpellEffect(st?.effect);
-  });
-  const activeLightSpellStyle = activeLightSpellCue
-    ? doc.styles[activeLightSpellCue.selector] ?? doc.styles.body
-    : null;
-  const activeLightSpellEffect =
-    activeLightSpellStyle && isLightSpellEffect(activeLightSpellStyle.effect)
-      ? activeLightSpellStyle.effect
-      : null;
 
   return (
     <section className="flex flex-col overflow-hidden border-2 border-[#18181B] bg-[#FFFFFF]">
@@ -709,17 +695,6 @@ export const WebGLViewport: React.FC<WebGLViewportProps> = ({
           className={`relative z-10 block h-full w-full object-contain ${usingCanvas2d ? '' : 'hidden'}`}
           aria-label="Canvas2D fallback subtitle preview canvas"
         />
-
-        {/* Animated Light-Spell Preset Effect Layer (driven by active cue) */}
-        {activeLightSpellCue && activeLightSpellEffect && (
-          <LightSpellSvgOverlay
-            effect={activeLightSpellEffect}
-            currentTimeMs={Math.max(0, currentTimeMs - activeLightSpellCue.startMs)}
-            isPlaying={isPlaying}
-            intensity={activeLightSpellStyle?.effectIntensity ?? 1}
-            speed={activeLightSpellStyle?.effectSpeed ?? 1}
-          />
-        )}
 
         {/* Drag-and-Drop Overlay */}
         {isDragOver && (

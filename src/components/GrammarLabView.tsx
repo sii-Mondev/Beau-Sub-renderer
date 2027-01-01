@@ -30,13 +30,20 @@ import {
   type CompiledGrammar,
   type CorpusTestResult,
 } from '../grammar/treeSitterDsl';
-import type { GrammarLabTab } from '../types/subtitleModel';
+import {
+  GRAMMAR_PARSER_OPTIONS,
+  parseWithTsParser,
+  runTsParserCorpusSuite,
+} from '../grammar/tsParserAdapter';
+import type { GrammarLabTab, GrammarParserEngine } from '../types/subtitleModel';
 
 const STORAGE_CORPUS_GROUP_OVERRIDES_KEY = 'csSub.corpusGroupOverrides.v1';
 
 interface GrammarLabViewProps {
   activeTab: GrammarLabTab;
   onTabChange: (tab: GrammarLabTab) => void;
+  parserEngine: GrammarParserEngine;
+  onParserEngineChange: (engine: GrammarParserEngine) => void;
   grammarJs: string;
   corpusTxt: string;
   activeCsSubSource: string;
@@ -52,6 +59,8 @@ interface GrammarLabViewProps {
 export const GrammarLabView: React.FC<GrammarLabViewProps> = ({
   activeTab,
   onTabChange,
+  parserEngine,
+  onParserEngineChange,
   grammarJs,
   corpusTxt,
   activeCsSubSource,
@@ -99,11 +108,19 @@ export const GrammarLabView: React.FC<GrammarLabViewProps> = ({
     }
   }, [grammarJs]);
 
+  const activeParserMeta =
+    GRAMMAR_PARSER_OPTIONS.find((o) => o.id === parserEngine) ??
+    GRAMMAR_PARSER_OPTIONS[0];
+  const isTsParser = parserEngine !== 'dsl';
+
   const corpusResults = useMemo((): CorpusTestResult[] => {
     void runNonce;
+    if (parserEngine === 'hardened' || parserEngine === 'main') {
+      return runTsParserCorpusSuite(parserEngine, corpusTxt);
+    }
     if (!compilation.grammar) return [];
     return runCorpusSuite(compilation.grammar, corpusTxt);
-  }, [compilation.grammar, corpusTxt, runNonce]);
+  }, [parserEngine, compilation.grammar, corpusTxt, runNonce]);
 
   const rawInputs = useMemo(
     () => corpusResults.map((_, idx) => getCorpusCaseRawInput(corpusTxt, idx)),
@@ -117,9 +134,12 @@ export const GrammarLabView: React.FC<GrammarLabViewProps> = ({
 
   const studioProbeResult = useMemo(() => {
     void runNonce;
+    if (parserEngine === 'hardened' || parserEngine === 'main') {
+      return parseWithTsParser(parserEngine, activeCsSubSource);
+    }
     if (!compilation.grammar) return null;
     return parseWithCompiledGrammar(compilation.grammar, activeCsSubSource);
-  }, [compilation.grammar, activeCsSubSource, runNonce]);
+  }, [parserEngine, compilation.grammar, activeCsSubSource, runNonce]);
 
   const passedCount = corpusResults.filter((r) => r.passed).length;
   const totalCount = corpusResults.length;
@@ -262,9 +282,17 @@ export const GrammarLabView: React.FC<GrammarLabViewProps> = ({
             Grammar.js JavaScript DSL Workbench
           </h1>
           <div className="flex flex-wrap items-center gap-2 text-xs text-[#57534E] tabular-nums">
-            <span>Tree-sitter DSL (seq, choice, repeat, field, token)</span>
+            <span>
+              {isTsParser
+                ? activeParserMeta.fileHint
+                : 'Tree-sitter DSL (seq, choice, repeat, field, token)'}
+            </span>
             <span aria-hidden="true">·</span>
-            {compilation.grammar ? (
+            {isTsParser ? (
+              <span className="font-mono text-[#141413]">
+                {parserEngine === 'hardened' ? 'Hardened TS' : 'Main TS'}
+              </span>
+            ) : compilation.grammar ? (
               <span className="font-mono text-[#141413]">
                 {compilation.grammar.ruleNames.length} rules
               </span>
@@ -285,6 +313,24 @@ export const GrammarLabView: React.FC<GrammarLabViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <select
+            value={parserEngine}
+            onChange={(e) => {
+              const nextEngine = e.target.value as GrammarParserEngine;
+              onParserEngineChange(nextEngine);
+              const meta = GRAMMAR_PARSER_OPTIONS.find((o) => o.id === nextEngine);
+              onNotify(`Switched parser to ${meta?.label ?? nextEngine}`);
+            }}
+            aria-label="Select parser engine"
+            className="border border-[#18181B] bg-[#FFFFFF] px-3 py-2 text-xs font-semibold text-[#141413] focus:border-[#1D4ED8] focus:outline-none"
+          >
+            {GRAMMAR_PARSER_OPTIONS.map((opt) => (
+              <option key={opt.id} value={opt.id}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+
           <select
             value={selectedPresetId}
             onChange={(e) => {
@@ -334,7 +380,7 @@ export const GrammarLabView: React.FC<GrammarLabViewProps> = ({
             onClick={() => {
               onRunSuite();
               onTabChange('results');
-              onNotify('Executed corpus suite against grammar.js');
+              onNotify(`Executed corpus suite against ${activeParserMeta.label}`);
             }}
             className="flex items-center gap-1.5 bg-[#D9381E] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#B82D16] whitespace-nowrap shrink-0"
           >
@@ -399,7 +445,7 @@ export const GrammarLabView: React.FC<GrammarLabViewProps> = ({
             </div>
           </div>
 
-          {compilation.error ? (
+          {!isTsParser && compilation.error ? (
             <div className="flex items-start gap-2 bg-[#FEF2F2] px-5 py-4 text-xs text-[#991B1B]">
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#D9381E]" />
               <span>
@@ -563,7 +609,16 @@ export const GrammarLabView: React.FC<GrammarLabViewProps> = ({
               </div>
             </div>
 
-            {compilation.error ? (
+            {isTsParser ? (
+              <div className="flex items-center justify-between gap-2 border-b border-[#D1CBC0] bg-[#FEF9C3]/60 px-4 py-1.5 text-[11px] text-[#57534E]">
+                <span>
+                  Active parser: <span className="font-mono font-semibold text-[#141413]">{activeParserMeta.fileHint}</span>
+                </span>
+                <span className="shrink-0">
+                  Switch parser to <span className="font-mono">grammar.js</span> to execute rules below
+                </span>
+              </div>
+            ) : compilation.error ? (
               <div className="flex items-start gap-2 border-b border-[#D9381E]/40 bg-[#FEF2F2] px-4 py-2 text-xs text-[#991B1B]">
                 <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#D9381E]" />
                 <span className="font-mono">{compilation.error}</span>
@@ -615,7 +670,7 @@ export const GrammarLabView: React.FC<GrammarLabViewProps> = ({
 
             {activeTab === 'results' && (
               <div className="h-[560px] overflow-y-auto divide-y divide-[#D1CBC0]">
-                {compilation.error ? (
+                {!isTsParser && compilation.error ? (
                   <div className="p-6 text-xs text-[#991B1B]">
                     Fix the syntax or rule error in <span className="font-mono">grammar.js</span> to execute corpus tests.
                   </div>
@@ -714,7 +769,9 @@ export const GrammarLabView: React.FC<GrammarLabViewProps> = ({
                               </div>
                               <div>
                                 <div className="mb-1 text-[11px] font-semibold text-[#57534E]">
-                                  Actual S-Expression Output
+                                  {isTsParser
+                                    ? 'Actual TS Parser Output & Diagnostics'
+                                    : 'Actual S-Expression Output'}
                                 </div>
                                 <pre
                                   className={`max-h-56 overflow-auto border p-2.5 font-mono text-[11px] leading-relaxed ${
@@ -750,7 +807,7 @@ export const GrammarLabView: React.FC<GrammarLabViewProps> = ({
               <div className="flex h-[560px] flex-col">
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#D1CBC0] bg-[#F4F2ED] px-4 py-2 text-xs">
                   <span className="font-medium text-[#141413]">
-                    Live parse of active Prototype Studio{' '}
+                    Live parse ({activeParserMeta.label}) of active{' '}
                     <span className="font-mono">.cssub</span> script
                   </span>
                   {studioProbeResult && (
@@ -762,7 +819,9 @@ export const GrammarLabView: React.FC<GrammarLabViewProps> = ({
                       }`}
                     >
                       {studioProbeResult.ok
-                        ? `OK · ${studioProbeResult.consumed}/${studioProbeResult.totalLength} chars`
+                        ? studioProbeResult.error
+                          ? `OK · ${studioProbeResult.error}`
+                          : `OK · ${studioProbeResult.consumed}/${studioProbeResult.totalLength} chars`
                         : studioProbeResult.error}
                     </span>
                   )}

@@ -53,7 +53,7 @@ export function isPreview3DActive(p?: Preview3DParams | null): boolean {
 }
 
 function parseAngleDeg(raw: string): number | null {
-  const m = raw.trim().match(/^(-?\d*\.?\d+)(deg|rad|turn)?$/i);
+  const m = raw.trim().match(/^([+-]?\d*\.?\d+(?:e[+-]?\d+)?)(deg|rad|turn)?$/i);
   if (!m) return null;
   const val = parseFloat(m[1]);
   if (!Number.isFinite(val)) return null;
@@ -70,7 +70,7 @@ function parseLengthPx(
   fontPx = 64,
   axisRef = viewportH
 ): number | null {
-  const m = raw.trim().match(/^(-?\d*\.?\d+)(px|vw|vh|em|%)?$/i);
+  const m = raw.trim().match(/^([+-]?\d*\.?\d+(?:e[+-]?\d+)?)(px|vw|vh|em|%)?$/i);
   if (!m) return null;
   const val = parseFloat(m[1]);
   if (!Number.isFinite(val)) return null;
@@ -82,6 +82,16 @@ function parseLengthPx(
   return val;
 }
 
+/** Number or percentage. The sign is kept (mirroring); only the size is clamped. */
+function parseScaleFactor(raw: string): number | null {
+  const m = raw.trim().match(/^([+-]?\d*\.?\d+(?:e[+-]?\d+)?)(%)?$/i);
+  if (!m) return null;
+  const val = parseFloat(m[1]) / (m[2] ? 100 : 1);
+  if (!Number.isFinite(val)) return null;
+  const size = Math.max(0.01, Math.min(8, Math.abs(val)));
+  return val < 0 ? -size : size;
+}
+
 /**
  * Parses a CSS `transform` declaration supporting perspective(), rotateX/Y/Z(),
  * rotate(), translateX/Y/Z(), translate(), translate3d(), scale(), scaleX/Y(), and none.
@@ -90,7 +100,9 @@ export function parseCssTransform3D(
   rawValue: string,
   viewportW = 1920,
   viewportH = 1080,
-  fontPx = 64
+  fontPx = 64,
+  /** Receives a message for every part of the value that gets ignored */
+  warnings?: string[]
 ): Transform3DState | null {
   const trimmed = rawValue.trim();
   if (!trimmed) return null;
@@ -113,72 +125,84 @@ export function parseCssTransform3D(
   const fnRe = /([a-zA-Z0-9]+)\s*\(([^)]*)\)/g;
   let match: RegExpExecArray | null;
 
+  const leftover = trimmed.replace(fnRe, '').trim();
+  if (leftover) warnings?.push(`Ignored unrecognized transform text "${leftover}"`);
+  fnRe.lastIndex = 0;
+
+  const checked = (value: number | null, source: string): number | null => {
+    if (value === null) warnings?.push(`Ignored invalid transform value in "${source}"`);
+    return value;
+  };
+
   while ((match = fnRe.exec(trimmed)) !== null) {
     const fn = match[1].toLowerCase();
+    const source = match[0];
     const args = match[2]
       .split(',')
       .map((s) => s.trim())
       .filter(Boolean);
 
     if (fn === 'perspective' && args.length >= 1) {
-      const px = parseLengthPx(args[0], viewportW, viewportH, fontPx, viewportH);
+      const px = checked(parseLengthPx(args[0], viewportW, viewportH, fontPx, viewportH), source);
       if (px !== null && px > 0) {
         out.perspectivePx = Math.max(80, Math.min(4000, px));
         matchedAny = true;
+      } else if (px !== null) {
+        warnings?.push(`Ignored non-positive perspective in "${source}"`);
       }
     } else if (fn === 'rotatex' && args.length >= 1) {
-      const deg = parseAngleDeg(args[0]);
+      const deg = checked(parseAngleDeg(args[0]), source);
       if (deg !== null) {
         out.rotateXDeg = (out.rotateXDeg ?? 0) + deg;
         matchedAny = true;
       }
     } else if (fn === 'rotatey' && args.length >= 1) {
-      const deg = parseAngleDeg(args[0]);
+      const deg = checked(parseAngleDeg(args[0]), source);
       if (deg !== null) {
         out.rotateYDeg = (out.rotateYDeg ?? 0) + deg;
         matchedAny = true;
       }
     } else if ((fn === 'rotatez' || fn === 'rotate') && args.length >= 1) {
-      const deg = parseAngleDeg(args[0]);
+      const deg = checked(parseAngleDeg(args[0]), source);
       if (deg !== null) {
         out.rotateZDeg = (out.rotateZDeg ?? 0) + deg;
         matchedAny = true;
       }
     } else if (fn === 'translatex' && args.length >= 1) {
-      const px = parseLengthPx(args[0], viewportW, viewportH, fontPx, viewportW);
+      const px = checked(parseLengthPx(args[0], viewportW, viewportH, fontPx, viewportW), source);
       if (px !== null) {
         out.translateXPx = (out.translateXPx ?? 0) + px;
         matchedAny = true;
       }
     } else if (fn === 'translatey' && args.length >= 1) {
-      const px = parseLengthPx(args[0], viewportW, viewportH, fontPx, viewportH);
+      const px = checked(parseLengthPx(args[0], viewportW, viewportH, fontPx, viewportH), source);
       if (px !== null) {
         out.translateYPx = (out.translateYPx ?? 0) + px;
         matchedAny = true;
       }
     } else if (fn === 'translatez' && args.length >= 1) {
-      const px = parseLengthPx(args[0], viewportW, viewportH, fontPx, viewportH);
+      const px = checked(parseLengthPx(args[0], viewportW, viewportH, fontPx, viewportH), source);
       if (px !== null) {
         out.translateZPx = (out.translateZPx ?? 0) + px;
         matchedAny = true;
       }
     } else if (fn === 'translate' && args.length >= 1) {
-      const tx = parseLengthPx(args[0], viewportW, viewportH, fontPx, viewportW);
+      const tx = checked(parseLengthPx(args[0], viewportW, viewportH, fontPx, viewportW), source);
       if (tx !== null) {
         out.translateXPx = (out.translateXPx ?? 0) + tx;
         matchedAny = true;
       }
       if (args.length >= 2) {
-        const ty = parseLengthPx(args[1], viewportW, viewportH, fontPx, viewportH);
+        const ty = checked(parseLengthPx(args[1], viewportW, viewportH, fontPx, viewportH), source);
         if (ty !== null) {
           out.translateYPx = (out.translateYPx ?? 0) + ty;
           matchedAny = true;
         }
       }
     } else if (fn === 'translate3d' && args.length >= 3) {
-      const tx = parseLengthPx(args[0], viewportW, viewportH, fontPx, viewportW);
-      const ty = parseLengthPx(args[1], viewportW, viewportH, fontPx, viewportH);
-      const tz = parseLengthPx(args[2], viewportW, viewportH, fontPx, viewportH);
+      const tx = checked(parseLengthPx(args[0], viewportW, viewportH, fontPx, viewportW), source);
+      const ty = checked(parseLengthPx(args[1], viewportW, viewportH, fontPx, viewportH), source);
+      const tz = checked(parseLengthPx(args[2], viewportW, viewportH, fontPx, viewportH), source);
       if (tx !== null && ty !== null && tz !== null) {
         out.translateXPx = (out.translateXPx ?? 0) + tx;
         out.translateYPx = (out.translateYPx ?? 0) + ty;
@@ -186,25 +210,27 @@ export function parseCssTransform3D(
         matchedAny = true;
       }
     } else if (fn === 'scale' && args.length >= 1) {
-      const sx = parseFloat(args[0]);
-      const sy = args.length >= 2 ? parseFloat(args[1]) : sx;
-      if (Number.isFinite(sx) && Number.isFinite(sy)) {
-        out.scaleX = (out.scaleX ?? 1) * Math.max(0.01, Math.min(8, sx));
-        out.scaleY = (out.scaleY ?? 1) * Math.max(0.01, Math.min(8, sy));
+      const sx = checked(parseScaleFactor(args[0]), source);
+      const sy = args.length >= 2 ? checked(parseScaleFactor(args[1]), source) : sx;
+      if (sx !== null && sy !== null) {
+        out.scaleX = (out.scaleX ?? 1) * sx;
+        out.scaleY = (out.scaleY ?? 1) * sy;
         matchedAny = true;
       }
     } else if (fn === 'scalex' && args.length >= 1) {
-      const sx = parseFloat(args[0]);
-      if (Number.isFinite(sx)) {
-        out.scaleX = (out.scaleX ?? 1) * Math.max(0.01, Math.min(8, sx));
+      const sx = checked(parseScaleFactor(args[0]), source);
+      if (sx !== null) {
+        out.scaleX = (out.scaleX ?? 1) * sx;
         matchedAny = true;
       }
     } else if (fn === 'scaley' && args.length >= 1) {
-      const sy = parseFloat(args[0]);
-      if (Number.isFinite(sy)) {
-        out.scaleY = (out.scaleY ?? 1) * Math.max(0.01, Math.min(8, sy));
+      const sy = checked(parseScaleFactor(args[0]), source);
+      if (sy !== null) {
+        out.scaleY = (out.scaleY ?? 1) * sy;
         matchedAny = true;
       }
+    } else {
+      warnings?.push(`Ignored unsupported or incomplete transform "${source}"`);
     }
   }
 

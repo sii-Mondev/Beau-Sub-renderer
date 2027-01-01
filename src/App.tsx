@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Braces, Download, Layers } from 'lucide-react';
+import { ArrowLeftRight, Braces, Download, Layers } from 'lucide-react';
 import { AssConverterView } from './components/AssConverterView';
 import { CueListPanel } from './components/CueListPanel';
 import { DesktopSourceView } from './components/DesktopSourceView';
@@ -11,7 +11,6 @@ import { WebGLViewport } from './components/WebGLViewport';
 import { AudioReactiveEngine } from './engine/audioReactiveEngine';
 import {
   getPresetDefaultDurationMs,
-  isLightSpellEffect,
   resolvePresetInsertStartMs,
 } from './engine/effectPresetRegistry';
 import { DEFAULT_BAUHAUS_SVG } from './engine/vectorOverlayRasterizer';
@@ -25,6 +24,7 @@ import { WasmTextPipeline } from './engine/wasmTextPipeline';
 import { downloadCppSourceZip } from './export/cppProjectGenerator';
 import { GRAMMAR_PRESETS } from './grammar/csSubGrammarPresets';
 import { compileGrammarJs, runCorpusSuite } from './grammar/treeSitterDsl';
+import { runTsParserCorpusSuite } from './grammar/tsParserAdapter';
 import {
   buildAutoWordSyllables,
   buildSyllablesFromCounts,
@@ -43,7 +43,9 @@ import type {
   BottomWorkspaceTab,
   CssSubDocument,
   EffectId,
+  ExportView,
   GrammarLabTab,
+  GrammarParserEngine,
   KaraokeSyllable,
   LoadedCustomFont,
   PresetPreviewState,
@@ -130,7 +132,10 @@ function readSavedCsSubSource(): string {
 export default function App() {
   const [bottomTab, setBottomTab] = useState<BottomWorkspaceTab>('prototype');
   const [activeView, setActiveView] = useState<StudioView>('studio');
+  const [exportView, setExportView] = useState<ExportView>('ass-converter');
   const [grammarTab, setGrammarTab] = useState<GrammarLabTab>('results');
+  const [grammarParserEngine, setGrammarParserEngine] =
+    useState<GrammarParserEngine>('hardened');
   const [grammarRunNonce, setGrammarRunNonce] = useState<number>(0);
   const [grammarJs, setGrammarJs] = useState<string>(() => {
     try {
@@ -159,8 +164,10 @@ export default function App() {
     void grammarRunNonce;
     if (bottomTab !== 'grammar') return { passed: 0, total: 0 };
     try {
-      const compiled = compileGrammarJs(grammarJs);
-      const results = runCorpusSuite(compiled, corpusTxt);
+      const results =
+        grammarParserEngine === 'hardened' || grammarParserEngine === 'main'
+          ? runTsParserCorpusSuite(grammarParserEngine, corpusTxt)
+          : runCorpusSuite(compileGrammarJs(grammarJs), corpusTxt);
       return {
         passed: results.filter((r) => r.passed).length,
         total: results.length,
@@ -168,7 +175,7 @@ export default function App() {
     } catch {
       return { passed: 0, total: 0 };
     }
-  }, [bottomTab, grammarJs, corpusTxt, grammarRunNonce]);
+  }, [bottomTab, grammarParserEngine, grammarJs, corpusTxt, grammarRunNonce]);
   const [glyphFragSrc, setGlyphFragSrc] = useState<string>(() => {
     try {
       return (
@@ -1166,15 +1173,14 @@ export default function App() {
         };
       }
 
-      const isLightSpell = isLightSpellEffect(effectId);
       const newId = claimUniqueCueId('cue', doc.cues.length);
       const newCue: SubtitleCue = {
         id: newId,
         startMs,
         endMs,
         selector: targetSelector,
-        rawText: isLightSpell ? '' : effectId,
-        syllables: isLightSpell ? [] : buildAutoWordSyllables(effectId, endMs - startMs),
+        rawText: effectId,
+        syllables: buildAutoWordSyllables(effectId, endMs - startMs),
       };
       const nextCues = [...doc.cues, newCue].sort((a, b) => a.startMs - b.startMs);
       commitDocUpdate({ ...doc, styles: nextStyles, cues: nextCues });
@@ -1590,7 +1596,6 @@ export default function App() {
       };
     }
 
-    const isLightSpell = isLightSpellEffect(effId);
     return {
       ...doc,
       styles: {
@@ -1612,8 +1617,8 @@ export default function App() {
           startMs: 0,
           endMs: previewDurMs,
           selector: '.preview-fx',
-          rawText: isLightSpell ? '' : effId,
-          syllables: isLightSpell ? [] : buildAutoWordSyllables(effId, previewDurMs),
+          rawText: effId,
+          syllables: buildAutoWordSyllables(effId, previewDurMs),
         },
       ],
       svgCues: [],
@@ -1721,7 +1726,13 @@ export default function App() {
           {/* Zone 2: Context-specific Navigation Tabs */}
           <nav
             className="hidden items-center gap-6 md:flex"
-            aria-label={bottomTab === 'grammar' ? 'Grammar Lab sections' : 'Prototype sections'}
+            aria-label={
+              bottomTab === 'grammar'
+                ? 'Grammar Lab sections'
+                : bottomTab === 'export'
+                  ? 'ASS & Export sections'
+                  : 'Prototype sections'
+            }
           >
             {bottomTab === 'grammar'
               ? (
@@ -1748,33 +1759,57 @@ export default function App() {
                     </button>
                   );
                 })
-              : (
-                  [
-                    ['studio', 'Studio'],
-                    ['shaders', 'Shader Lab'],
-                    ['ass-converter', 'ASS Converter'],
-                    ['source', 'Desktop Source'],
-                  ] as [StudioView, string][]
-                ).map(([view, label]) => {
-                  const active = activeView === view;
-                  return (
-                    <button
-                      key={view}
-                      type="button"
-                      onClick={() => {
-                        setBottomTab('prototype');
-                        setActiveView(view);
-                      }}
-                      className={`border-b-2 py-4 text-sm font-medium whitespace-nowrap shrink-0 transition-colors ${
-                        active
-                          ? 'border-[#D9381E] text-[#141413]'
-                          : 'border-transparent text-[#57534E] hover:text-[#141413]'
-                      }`}
-                    >
-                      {label}
-                    </button>
-                  );
-                })}
+              : bottomTab === 'export'
+                ? (
+                    [
+                      ['ass-converter', 'ASS Converter'],
+                      ['source', 'Desktop Source'],
+                    ] as [ExportView, string][]
+                  ).map(([view, label]) => {
+                    const active = exportView === view;
+                    return (
+                      <button
+                        key={view}
+                        type="button"
+                        onClick={() => {
+                          setBottomTab('export');
+                          setExportView(view);
+                        }}
+                        className={`border-b-2 py-4 text-sm font-medium whitespace-nowrap shrink-0 transition-colors ${
+                          active
+                            ? 'border-[#D9381E] text-[#141413]'
+                            : 'border-transparent text-[#57534E] hover:text-[#141413]'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    );
+                  })
+                : (
+                    [
+                      ['studio', 'Studio'],
+                      ['shaders', 'Shader Lab'],
+                    ] as [StudioView, string][]
+                  ).map(([view, label]) => {
+                    const active = activeView === view;
+                    return (
+                      <button
+                        key={view}
+                        type="button"
+                        onClick={() => {
+                          setBottomTab('prototype');
+                          setActiveView(view);
+                        }}
+                        className={`border-b-2 py-4 text-sm font-medium whitespace-nowrap shrink-0 transition-colors ${
+                          active
+                            ? 'border-[#D9381E] text-[#141413]'
+                            : 'border-transparent text-[#57534E] hover:text-[#141413]'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
           </nav>
 
           {/* Zone 3: 1 primary CTA */}
@@ -1823,31 +1858,53 @@ export default function App() {
                   </button>
                 );
               })
-            : (
-                [
-                  ['studio', 'Studio'],
-                  ['shaders', 'Shader Lab'],
-                  ['ass-converter', 'ASS Converter'],
-                  ['source', 'Desktop Source'],
-                ] as [StudioView, string][]
-              ).map(([view, label]) => {
-                const active = activeView === view;
-                return (
-                  <button
-                    key={view}
-                    type="button"
-                    onClick={() => {
-                      setBottomTab('prototype');
-                      setActiveView(view);
-                    }}
-                    className={`text-xs font-semibold whitespace-nowrap shrink-0 ${
-                      active ? 'text-[#D9381E]' : 'text-[#57534E]'
-                    }`}
-                  >
-                    {label}
-                  </button>
-                );
-              })}
+            : bottomTab === 'export'
+              ? (
+                  [
+                    ['ass-converter', 'ASS Converter'],
+                    ['source', 'Desktop Source'],
+                  ] as [ExportView, string][]
+                ).map(([view, label]) => {
+                  const active = exportView === view;
+                  return (
+                    <button
+                      key={view}
+                      type="button"
+                      onClick={() => {
+                        setBottomTab('export');
+                        setExportView(view);
+                      }}
+                      className={`text-xs font-semibold whitespace-nowrap shrink-0 ${
+                        active ? 'text-[#D9381E]' : 'text-[#57534E]'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  );
+                })
+              : (
+                  [
+                    ['studio', 'Studio'],
+                    ['shaders', 'Shader Lab'],
+                  ] as [StudioView, string][]
+                ).map(([view, label]) => {
+                  const active = activeView === view;
+                  return (
+                    <button
+                      key={view}
+                      type="button"
+                      onClick={() => {
+                        setBottomTab('prototype');
+                        setActiveView(view);
+                      }}
+                      className={`text-xs font-semibold whitespace-nowrap shrink-0 ${
+                        active ? 'text-[#D9381E]' : 'text-[#57534E]'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
         </div>
       </header>
 
@@ -1966,31 +2023,6 @@ export default function App() {
                 onAudioFileSelect={handleAudioFileSelect}
               />
             )}
-
-            {activeView === 'ass-converter' && (
-              <AssConverterView
-                onApplyCsSubSource={(convertedSource, srcName) => {
-                  handleChangeCsSubSource(convertedSource);
-                  setActiveView('studio');
-                  setCurrentTimeMs(0);
-                  showToast(
-                    srcName
-                      ? `Applied converted .cssub from ${srcName}`
-                      : 'Applied converted .cssub to Studio'
-                  );
-                }}
-                onNotify={showToast}
-              />
-            )}
-
-            {activeView === 'source' && (
-              <DesktopSourceView
-                csSubSource={csSubSource}
-                glyphFragSrc={glyphFragSrc}
-                shaderParams={shaderParams}
-                vectorOverlay={vectorOverlay}
-              />
-            )}
           </>
         )}
 
@@ -1998,6 +2030,8 @@ export default function App() {
           <GrammarLabView
             activeTab={grammarTab}
             onTabChange={setGrammarTab}
+            parserEngine={grammarParserEngine}
+            onParserEngineChange={setGrammarParserEngine}
             grammarJs={grammarJs}
             corpusTxt={corpusTxt}
             activeCsSubSource={csSubSource}
@@ -2016,6 +2050,36 @@ export default function App() {
             }}
             onNotify={showToast}
           />
+        )}
+
+        {bottomTab === 'export' && (
+          <>
+            {exportView === 'ass-converter' && (
+              <AssConverterView
+                onApplyCsSubSource={(convertedSource, srcName) => {
+                  handleChangeCsSubSource(convertedSource);
+                  setBottomTab('prototype');
+                  setActiveView('studio');
+                  setCurrentTimeMs(0);
+                  showToast(
+                    srcName
+                      ? `Applied converted .cssub from ${srcName}`
+                      : 'Applied converted .cssub to Studio'
+                  );
+                }}
+                onNotify={showToast}
+              />
+            )}
+
+            {exportView === 'source' && (
+              <DesktopSourceView
+                csSubSource={csSubSource}
+                glyphFragSrc={glyphFragSrc}
+                shaderParams={shaderParams}
+                vectorOverlay={vectorOverlay}
+              />
+            )}
+          </>
         )}
       </main>
 
@@ -2054,6 +2118,21 @@ export default function App() {
             >
               <Braces className="h-3.5 w-3.5" />
               <span>Grammar Lab</span>
+            </button>
+
+            <button
+              type="button"
+              role="tab"
+              aria-selected={bottomTab === 'export'}
+              onClick={() => setBottomTab('export')}
+              className={`flex items-center gap-2 border-t-2 px-4 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                bottomTab === 'export'
+                  ? 'border-[#D9381E] bg-[#141413] text-[#F4F2ED]'
+                  : 'border-transparent text-[#57534E] hover:bg-[#F4F2ED] hover:text-[#141413]'
+              }`}
+            >
+              <ArrowLeftRight className="h-3.5 w-3.5" />
+              <span>ASS &amp; Export</span>
             </button>
           </div>
         </div>

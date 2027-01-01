@@ -147,6 +147,102 @@ float sdHeart(vec2 p) {
          sign(p.x - p.y);
 }
 
+const float PI = 3.14159265359;
+const float TAU = 6.28318530718;
+
+mat2 rot2(float a) {
+  float c = cos(a);
+  float s = sin(a);
+  return mat2(c, -s, s, c);
+}
+
+float sdSegment(vec2 p, vec2 a, vec2 b) {
+  vec2 pa = p - a;
+  vec2 ba = b - a;
+  float h = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-6), 0.0, 1.0);
+  return length(pa - ba * h);
+}
+
+float sdSegmentProg(vec2 p, vec2 a, vec2 b, float prog) {
+  if (prog <= 0.001) return 1e5;
+  return sdSegment(p, a, mix(a, b, clamp(prog, 0.0, 1.0)));
+}
+
+float sdQuadBezierProg(vec2 p, vec2 a, vec2 b, vec2 c, float prog) {
+  if (prog <= 0.001) return 1e5;
+  float tMax = clamp(prog, 0.0, 1.0);
+  float d = 1e5;
+  vec2 prev = a;
+  for (int i = 1; i <= 8; i++) {
+    float t = tMax * (float(i) / 8.0);
+    float it = 1.0 - t;
+    vec2 cur = it * it * a + 2.0 * it * t * b + t * t * c;
+    d = min(d, sdSegment(p, prev, cur));
+    prev = cur;
+  }
+  return d;
+}
+
+float sdCircleArcProg(vec2 p, vec2 center, float r, float startAngle, float prog) {
+  if (prog <= 0.001) return 1e5;
+  vec2 q = p - center;
+  float ring = abs(length(q) - r);
+  if (prog >= 0.999) return ring;
+  float sweep = prog * TAU;
+  float rel = mod(atan(q.y, q.x) - startAngle, TAU);
+  if (rel <= sweep) return ring;
+  vec2 p0 = center + vec2(cos(startAngle), sin(startAngle)) * r;
+  vec2 p1 = center + vec2(cos(startAngle + sweep), sin(startAngle + sweep)) * r;
+  return min(length(p - p0), length(p - p1));
+}
+
+float sdRegularPolygonOutline(vec2 p, float r, int sides, float rotRad) {
+  vec2 q = rot2(-rotRad) * p;
+  float an = TAU / float(sides);
+  float bn = mod(atan(q.y, q.x) + an * 0.5, an) - an * 0.5;
+  vec2 rp = length(q) * vec2(cos(bn), abs(sin(bn)));
+  float apothem = r * cos(an * 0.5);
+  vec2 e = vec2(apothem, r * sin(an * 0.5));
+  vec2 d = rp - vec2(e.x, min(rp.y, e.y));
+  return length(d);
+}
+
+float sdTriFilled(vec2 p, vec2 a, vec2 b, vec2 c) {
+  vec2 e0 = b - a;
+  vec2 e1 = c - b;
+  vec2 e2 = a - c;
+  vec2 v0 = p - a;
+  vec2 v1 = p - b;
+  vec2 v2 = p - c;
+  vec2 pq0 = v0 - e0 * clamp(dot(v0, e0) / dot(e0, e0), 0.0, 1.0);
+  vec2 pq1 = v1 - e1 * clamp(dot(v1, e1) / dot(e1, e1), 0.0, 1.0);
+  vec2 pq2 = v2 - e2 * clamp(dot(v2, e2) / dot(e2, e2), 0.0, 1.0);
+  float s = sign(e0.x * e2.y - e0.y * e2.x);
+  vec2 d = min(
+    min(vec2(dot(pq0, pq0), s * (v0.x * e0.y - v0.y * e0.x)),
+        vec2(dot(pq1, pq1), s * (v1.x * e1.y - v1.y * e1.x))),
+    vec2(dot(pq2, pq2), s * (v2.x * e2.y - v2.y * e2.x))
+  );
+  return -sqrt(d.x) * sign(d.y);
+}
+
+float sdStar4(vec2 p, float outerR, float innerR) {
+  vec2 q = abs(p);
+  float d1 = sdTriFilled(q, vec2(0.0, 0.0), vec2(innerR, innerR), vec2(outerR, 0.0));
+  float d2 = sdTriFilled(q, vec2(0.0, 0.0), vec2(0.0, outerR), vec2(innerR, innerR));
+  return min(d1, d2);
+}
+
+float easeOutSmooth(float x) {
+  float t = clamp(x, 0.0, 1.0);
+  return 1.0 - (1.0 - t) * (1.0 - t);
+}
+
+float easeInOutSmooth(float x) {
+  float t = clamp(x, 0.0, 1.0);
+  return t * t * (3.0 - 2.0 * t);
+}
+
 void main() {
   if (u_sceneEffect <= 0 || u_sceneIntensity <= 0.001) {
     fragColor = vec4(0.0);
@@ -320,6 +416,196 @@ void main() {
     vec3 sepia = vec3(0.11, 0.09, 0.06) * shade;
     vec3 scratchCol = vec3(0.85, 0.80, 0.70) * scratch * intensity;
     rgb = clamp(sepia + scratchCol, 0.0, alpha);
+  } else if (u_sceneEffect == 9) {
+    // 9: light-spell-gemini — sequential ink-to-light 3-axis sigil draw-in, 8px inner / 12px outer ring
+    vec2 gp = vec2(uv.x - 0.5, 0.5 - uv.y) * vec2(aspect * 1080.0, 1080.0);
+    float glowP = easeOutSmooth((t - 3.85) / 0.70);
+    float igniteScale = 1.0;
+    if (glowP > 0.0) {
+      igniteScale = glowP <= 0.45
+        ? mix(1.0, 1.035, glowP / 0.45)
+        : mix(1.035, 1.0, (glowP - 0.45) / 0.55);
+    }
+    gp /= igniteScale;
+    float spinDeg = t > 3.95 ? mod(((t - 3.95) / 36.0) * 360.0, 360.0) : 0.0;
+    gp = rot2(-spinDeg * (PI / 180.0)) * gp;
+
+    float aa = max(1.2, 1080.0 / max(u_resolution.y, 1.0));
+    float sigilP = easeInOutSmooth((t - 0.10) / 0.90);
+    float coreP = easeOutSmooth((t - 0.70) / 0.50);
+    float dirP = easeInOutSmooth((t - 1.00) / 1.10);
+    float nodesP = easeOutSmooth((t - 1.70) / 0.80);
+    float ringP = easeInOutSmooth((t - 2.60) / 1.30);
+
+    // Step 1: Central 4-point star keystone (4 sequential quadratic arcs)
+    float dInner = 1e5;
+    dInner = min(dInner, sdQuadBezierProg(gp, vec2(0.0, -75.0), vec2(12.0, -12.0), vec2(75.0, 0.0), sigilP * 4.0));
+    dInner = min(dInner, sdQuadBezierProg(gp, vec2(75.0, 0.0), vec2(12.0, 12.0), vec2(0.0, 75.0), sigilP * 4.0 - 1.0));
+    dInner = min(dInner, sdQuadBezierProg(gp, vec2(0.0, 75.0), vec2(-12.0, 12.0), vec2(-75.0, 0.0), sigilP * 4.0 - 2.0));
+    dInner = min(dInner, sdQuadBezierProg(gp, vec2(-75.0, 0.0), vec2(-12.0, -12.0), vec2(0.0, -75.0), sigilP * 4.0 - 3.0));
+    dInner = min(dInner, sdCircleArcProg(gp, vec2(0.0, 0.0), 16.0, -PI * 0.5, coreP));
+
+    // Step 2: 3 radial mirrored axes (0, 120, 240 deg)
+    float shaftP = clamp(dirP / 0.72, 0.0, 1.0);
+    float wingP = clamp((dirP - 0.72) / 0.28, 0.0, 1.0);
+    for (int i = 0; i < 3; i++) {
+      vec2 ap = rot2(-float(i) * (TAU / 3.0)) * gp;
+      vec2 mp = vec2(abs(ap.x), ap.y);
+      dInner = min(dInner, sdSegmentProg(mp, vec2(0.0, -75.0), vec2(0.0, -290.0), shaftP));
+      dInner = min(dInner, sdSegmentProg(mp, vec2(0.0, -290.0), vec2(22.0, -245.0), wingP * 2.0));
+      dInner = min(dInner, sdSegmentProg(mp, vec2(22.0, -245.0), vec2(0.0, -225.0), wingP * 2.0 - 1.0));
+      dInner = min(dInner, sdQuadBezierProg(mp, vec2(38.0, -65.0), vec2(95.0, -140.0), vec2(155.0, -90.0), dirP));
+      dInner = min(dInner, sdCircleArcProg(mp, vec2(0.0, -185.0), 22.0, -PI * 0.5, nodesP));
+      dInner = min(dInner, sdSegmentProg(mp, vec2(42.0, -210.0), vec2(62.0, -230.0), nodesP));
+      dInner = min(dInner, sdSegmentProg(mp, vec2(65.0, -195.0), vec2(82.0, -208.0), nodesP));
+    }
+
+    // Step 3: Single outer containment circle (r = 325, stroke = 12px)
+    float dOuter = sdCircleArcProg(gp, vec2(0.0, 0.0), 325.0, -PI * 0.5, ringP);
+
+    float strokeMask = max(
+      smoothstep(4.0 + aa, 4.0 - aa, dInner),
+      smoothstep(6.0 + aa, 6.0 - aa, dOuter)
+    );
+    float dAll = min(dInner - 4.0, dOuter - 6.0);
+
+    // inkToLight: #111115 -> #ffffff -> #fff9e6 (3.85s..4.40s)
+    float inkP = easeOutSmooth((t - 3.85) / 0.55);
+    vec3 strokeCol = vec3(0.067, 0.067, 0.082);
+    if (inkP > 0.0 && inkP <= 0.45) {
+      strokeCol = mix(strokeCol, vec3(1.0), inkP / 0.45);
+    } else if (inkP > 0.45) {
+      strokeCol = mix(vec3(1.0), vec3(1.0, 0.976, 0.902), (inkP - 0.45) / 0.55);
+    }
+
+    // igniteGlow dual golden bloom (3.85s..4.55s)
+    vec3 glowRgb = vec3(0.0);
+    float glowA = 0.0;
+    if (glowP > 0.0) {
+      float gScale = clamp(intensity, 0.2, 2.5);
+      float r1 = 14.0 * gScale;
+      float r2 = 34.0 * gScale;
+      float a1 = 1.0;
+      float a2 = 0.95;
+      vec3 c1 = vec3(1.0, 0.98, 0.86);
+      vec3 c2 = vec3(1.0, 0.78, 0.24);
+      if (glowP <= 0.45) {
+        float k = glowP / 0.45;
+        r1 = max(2.0, 14.0 * k * gScale);
+        r2 = max(4.0, 34.0 * k * gScale);
+        a1 = k;
+        a2 = 0.95 * k;
+      } else {
+        float k = (glowP - 0.45) / 0.55;
+        r1 = mix(14.0, 8.0, k) * gScale;
+        r2 = mix(34.0, 22.0, k) * gScale;
+        a1 = mix(1.0, 0.90, k);
+        a2 = mix(0.95, 0.65, k);
+        c1 = mix(vec3(1.0, 0.98, 0.86), vec3(1.0, 0.90, 0.51), k);
+        c2 = mix(vec3(1.0, 0.78, 0.24), vec3(1.0, 0.72, 0.16), k);
+      }
+      float dPos = max(0.0, dAll);
+      float g1 = exp(-dPos / max(1.0, r1)) * a1 * 0.62;
+      float g2 = exp(-dPos / max(1.0, r2)) * a2 * 0.48;
+      glowA = clamp(g1 + g2, 0.0, 0.85);
+      glowRgb = c1 * g1 + c2 * g2;
+      glowRgb = min(glowRgb, vec3(glowA));
+    }
+
+    alpha = clamp(strokeMask + glowA * (1.0 - strokeMask), 0.0, 1.0);
+    rgb = clamp(strokeCol * strokeMask + glowRgb * (1.0 - strokeMask), 0.0, alpha);
+  } else if (u_sceneEffect >= 10 && u_sceneEffect <= 12) {
+    // 10/11/12: light-element-2/3/4-axis — rotating golden mandala seals
+    int axisCount = (u_sceneEffect == 10) ? 2 : ((u_sceneEffect == 11) ? 3 : 4);
+    float viewScale = 520.0 / 0.78;
+    vec2 mp = vec2(uv.x - 0.5, 0.5 - uv.y) * vec2(aspect * viewScale, viewScale);
+    float aa = max(1.0, viewScale / max(u_resolution.y, 1.0));
+
+    float reveal = min(1.0, max(0.15, mod(t, 6.0) / 0.85));
+    float pulse = 0.82 + 0.18 * sin(t * PI * 1.6);
+    float outerRot = (t * 24.0) * (PI / 180.0);
+    float innerRot = (-t * 36.0) * (PI / 180.0);
+    float opacity = min(0.95, (0.42 + 0.36 * pulse) * clamp(intensity, 0.2, 2.5));
+
+    // Radiant golden core
+    float coreR = 82.0 * (0.9 + 0.1 * pulse);
+    float coreNorm = clamp(length(mp) / max(1.0, coreR), 0.0, 1.0);
+    float coreAlpha = coreNorm < 0.45
+      ? mix(0.88, 0.34, coreNorm / 0.45)
+      : mix(0.34, 0.0, (coreNorm - 0.45) / 0.55);
+    vec3 coreCol = coreNorm < 0.45
+      ? mix(vec3(1.0, 0.984, 0.922), vec3(0.992, 0.902, 0.541), coreNorm / 0.45)
+      : mix(vec3(0.992, 0.902, 0.541), vec3(0.961, 0.620, 0.043), (coreNorm - 0.45) / 0.55);
+
+    // Outer rotating seal rings & spears
+    vec2 op = rot2(-outerRot) * mp;
+    float dOuterRing = sdCircleArcProg(op, vec2(0.0, 0.0), 186.0, 0.0, reveal);
+    float dashAng = mod(atan(op.y, op.x) + TAU, TAU);
+    float dashSeg = mod(dashAng * 168.0, 18.0);
+    float dDashRing = dashSeg < 10.0 ? abs(length(op) - 168.0) : 1e5;
+
+    float dSpears = 1e5;
+    float dTips = 1e5;
+    for (int i = 0; i < 4; i++) {
+      if (i >= axisCount) break;
+      float ang = (TAU / float(axisCount)) * float(i);
+      vec2 sp = rot2(-ang) * op;
+      dSpears = min(dSpears, sdSegment(sp, vec2(0.0, -206.0), vec2(0.0, -142.0)));
+      dTips = min(dTips, length(sp - vec2(0.0, -186.0)) - 5.0);
+      dTips = min(dTips, sdTriFilled(sp, vec2(0.0, -218.0), vec2(5.0, -204.0), vec2(-5.0, -204.0)));
+    }
+
+    // Inner counter-rotating polygons & ring
+    vec2 ip = rot2(-innerRot) * mp;
+    float dPoly1 = 1e5;
+    float dPoly2 = 1e5;
+    if (axisCount == 2) {
+      dPoly1 = sdRegularPolygonOutline(ip, 118.0, 4, 0.0);
+      dPoly2 = sdRegularPolygonOutline(ip, 84.0, 4, PI * 0.25);
+    } else if (axisCount == 3) {
+      dPoly1 = sdRegularPolygonOutline(ip, 128.0, 3, -PI * 0.5);
+      dPoly2 = sdRegularPolygonOutline(ip, 128.0, 3, PI * 0.5);
+    } else {
+      dPoly1 = sdRegularPolygonOutline(ip, 124.0, 8, -PI * 0.5);
+      dPoly2 = sdRegularPolygonOutline(ip, 108.0, 4, PI * 0.25);
+    }
+    float dInnerRing = abs(length(ip) - 54.0);
+
+    // Axis beams & center star spark
+    float dBeams = 1e5;
+    for (int i = 0; i < 4; i++) {
+      if (i >= axisCount) break;
+      float ang = (TAU / float(axisCount)) * float(i) + outerRot * 0.5;
+      vec2 bp = rot2(-ang) * mp;
+      dBeams = min(dBeams, sdSegment(bp, vec2(0.0, -22.0), vec2(0.0, -160.0 * reveal)));
+    }
+    float starScale = 0.88 + 0.22 * pulse;
+    vec2 stp = rot2(innerRot * 0.7) * mp / max(0.01, starScale);
+    float dStar = sdStar4(stp, 28.0, 6.0) * starScale;
+
+    float mYellow = max(
+      smoothstep(1.25 + aa, 1.25 - aa, dOuterRing),
+      max(smoothstep(1.2 + aa, 1.2 - aa, dPoly1), smoothstep(0.9 + aa, 0.9 - aa, dInnerRing))
+    );
+    float mWhite = max(
+      max(smoothstep(0.6 + aa, 0.6 - aa, dDashRing) * 0.85, smoothstep(1.1 + aa, 1.1 - aa, dSpears)),
+      max(smoothstep(aa, -aa, dTips), max(smoothstep(0.9 + aa, 0.9 - aa, dPoly2) * 0.9, smoothstep(aa, -aa, dStar)))
+    );
+    float mBeams = smoothstep(1.1 + aa, 1.1 - aa, dBeams) * 0.72 * pulse;
+
+    float dGlowSrc = min(min(dOuterRing - 1.25, dPoly1 - 1.2), min(dPoly2 - 0.9, min(dStar, dSpears - 1.1)));
+    float glowRad = 7.5 * min(1.6, clamp(intensity, 0.2, 2.5));
+    float bloom = exp(-max(0.0, dGlowSrc) / max(1.0, glowRad)) * 0.42;
+
+    float lineA = clamp(max(max(mYellow, mWhite), mBeams), 0.0, 1.0);
+    vec3 colYellow = vec3(0.996, 0.941, 0.541);
+    vec3 colWhite = vec3(1.0, 0.984, 0.922);
+    vec3 lineRgb = mix(colYellow, colWhite, clamp(mWhite + mBeams * 0.5, 0.0, 1.0));
+
+    float combinedA = clamp(coreAlpha + bloom + lineA, 0.0, 1.0) * opacity;
+    vec3 combinedRgb = (coreCol * coreAlpha * (1.0 - lineA) + vec3(0.992, 0.878, 0.278) * bloom * (1.0 - lineA) + lineRgb * lineA) * opacity;
+    alpha = combinedA;
+    rgb = clamp(combinedRgb, 0.0, alpha);
   }
 
   fragColor = vec4(rgb, alpha);

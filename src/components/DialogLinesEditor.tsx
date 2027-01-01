@@ -388,16 +388,16 @@ export const DialogLinesEditor: React.FC<DialogLinesEditorProps> = ({
                 >
                   <optgroup label="Canvas-Wide Effects · Atmospheric & Overlay">
                     {CANVAS_SCENE_PRESETS.filter(
-                      (p) => p.subgroup !== 'SVG Vector'
+                      (p) => p.subgroup !== 'Light Spell'
                     ).map((preset) => (
                       <option key={preset.id} value={preset.id}>
                         {preset.id}
                       </option>
                     ))}
                   </optgroup>
-                  <optgroup label="Canvas-Wide Effects · SVG Light Spells">
+                  <optgroup label="Canvas-Wide Effects · Light Spells">
                     {CANVAS_SCENE_PRESETS.filter(
-                      (p) => p.subgroup === 'SVG Vector'
+                      (p) => p.subgroup === 'Light Spell'
                     ).map((preset) => (
                       <option key={preset.id} value={preset.id}>
                         {preset.label}

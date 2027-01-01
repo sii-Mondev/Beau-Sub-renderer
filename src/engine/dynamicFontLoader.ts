@@ -86,8 +86,11 @@ export function deriveFontFamilyFromFileName(fileName: string): string {
 export function isSafeFontSrcUrl(rawUrl: string): boolean {
   const trimmed = rawUrl.trim();
   if (!trimmed) return false;
-  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) return true;
-  if (trimmed.startsWith('./') || trimmed.startsWith('../')) return true;
+  // Browsers treat "\" like "/" and drop tabs/newlines, which can disguise a URL
+  if (/[\\\u0000-\u001f]/.test(trimmed)) return false;
+  if (trimmed.startsWith('//')) return false;
+  // No scheme means a relative path such as "fonts/a.ttf" or "/fonts/a.ttf"
+  if (!/^[a-z][a-z0-9+.-]*:/i.test(trimmed)) return true;
   const lower = trimmed.toLowerCase();
   if (
     lower.startsWith('https://') ||
@@ -102,6 +105,8 @@ export function isSafeFontSrcUrl(rawUrl: string): boolean {
   }
   return false;
 }
+
+const SUPERSEDED_MESSAGE = 'Replaced or removed before loading finished.';
 
 export function formatFontByteSize(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 KB';
@@ -135,6 +140,8 @@ export class DynamicFontLoader {
   private entries = new Map<string, InternalFontEntry>();
   private pending = new Map<string, Promise<LoadedCustomFont>>();
   private listeners = new Set<() => void>();
+  /** Latest @font-face URL requested per family, so late downloads can be dropped */
+  private wantedUrls = new Map<string, string>();
   private seq = 1;
 
   private readonly customFontFaceCtor?: DynamicFontLoaderOptions['fontFaceCtor'];
@@ -236,6 +243,7 @@ export class DynamicFontLoader {
     const family = params.family.replace(/^['"]+|['"]+$/g, '').trim() || 'CustomFont';
     const key = normalizeFontFamilyKey(family);
     const prev = this.entries.get(key);
+    if (params.source === 'upload') this.wantedUrls.delete(key);
 
     const entry: InternalFontEntry = {
       id: prev?.id ?? `font-${this.seq++}`,
@@ -268,9 +276,15 @@ export class DynamicFontLoader {
           const cssCopy = params.buffer.slice(0);
           const face = new FontFaceCtor(family, cssCopy, descriptors);
           const loadedFace = await face.load();
+          // Removed, cleared, or replaced while loading: register nothing
+          if (this.entries.get(key) !== entry) {
+            return { ...toSnapshot(entry), status: 'error', error: SUPERSEDED_MESSAGE };
+          }
           this.removeExistingBrowserFace(prev);
           fontSet.add(loadedFace);
           registeredFace = loadedFace;
+        } else if (this.entries.get(key) !== entry) {
+          return { ...toSnapshot(entry), status: 'error', error: SUPERSEDED_MESSAGE };
         }
 
         // 2. Dual-register the same bytes into HarfBuzz WASM for WebGL2 SDF atlas
@@ -303,7 +317,8 @@ export class DynamicFontLoader {
         this.emit();
         return toSnapshot(entry);
       } finally {
-        this.pending.delete(key);
+        // A newer load for this family owns the pending slot
+        if (this.entries.get(key) === entry) this.pending.delete(key);
       }
     })();
 
@@ -422,6 +437,7 @@ export class DynamicFontLoader {
       }
 
       const format = detectFontFormatFromUrl(srcUrl, ff.format);
+      this.wantedUrls.set(key, srcUrl);
       tasks.push(
         (async () => {
           try {
@@ -430,6 +446,7 @@ export class DynamicFontLoader {
               throw new Error(`HTTP ${resp.status} loading "${srcUrl}"`);
             }
             const buffer = await resp.arrayBuffer();
+            if (this.wantedUrls.get(key) !== srcUrl) return;
             const res = await this.registerFontBuffer({
               family,
               buffer,
@@ -443,10 +460,11 @@ export class DynamicFontLoader {
             changed = true;
             if (res.status === 'ready') {
               loaded.push(res);
-            } else if (res.error) {
+            } else if (res.error && res.error !== SUPERSEDED_MESSAGE) {
               errors.push(res.error);
             }
           } catch (err) {
+            if (this.wantedUrls.get(key) !== srcUrl) return;
             const msg =
               err instanceof Error
                 ? err.message
@@ -462,6 +480,7 @@ export class DynamicFontLoader {
               status: 'error',
               srcUrl,
               error: msg,
+              fontFace: this.entries.get(key)?.fontFace,
             };
             this.entries.set(key, errEntry);
             changed = true;
@@ -485,6 +504,7 @@ export class DynamicFontLoader {
     pipeline?.unregisterCustomFont(entry.family);
     this.entries.delete(normalizedKey);
     this.pending.delete(normalizedKey);
+    this.wantedUrls.delete(normalizedKey);
     this.emit();
     return true;
   }
@@ -496,6 +516,7 @@ export class DynamicFontLoader {
     }
     this.entries.clear();
     this.pending.clear();
+    this.wantedUrls.clear();
     this.emit();
   }
 }

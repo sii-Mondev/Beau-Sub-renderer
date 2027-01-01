@@ -10,7 +10,9 @@ import {
   SCENE_EFFECT_IDS,
   SCENE_EFFECT_INDEX,
   groupCueEffectPresets,
+  isLightSpellEffect,
   resolveActiveSceneEffect,
+  resolveActiveSceneStartMs,
   resolvePresetInsertStartMs,
 } from '../src/engine/effectPresetRegistry';
 import { evaluateCue3DEffect } from '../src/engine/transform3d';
@@ -30,7 +32,14 @@ const EXPECTED_CANVAS_EFFECTS: SceneEffectId[] = [
   'old-movie',
 ];
 
-test('preset registry contains all CSS cue effects, built-ins, and 8 canvas effects with unique IDs', () => {
+const EXPECTED_LIGHT_SPELL_EFFECTS: SceneEffectId[] = [
+  'light-spell-gemini',
+  'light-element-2-axis',
+  'light-element-3-axis',
+  'light-element-4-axis',
+];
+
+test('preset registry contains all CSS cue effects, built-ins, 8 GLSL scene effects, and 4 light-spell canvas effects with unique IDs', () => {
   const cssSrc = fs.readFileSync(
     path.resolve(process.cwd(), 'tests/advanced-effects.css'),
     'utf8'
@@ -51,15 +60,21 @@ test('preset registry contains all CSS cue effects, built-ins, and 8 canvas effe
     assert.ok(!(inCue && inCanvas), `Preset ${name} should not belong to both cue and canvas`);
   }
 
-  assert.equal(CUE_EFFECT_PRESETS.length, 56); // 52 + 4 light-spell presets
-  assert.equal(CUE_EFFECT_IDS.size, 56);
-  assert.equal(CANVAS_SCENE_PRESETS.length, 9); // none + 8 scene effects
-  assert.equal(SCENE_EFFECT_IDS.size, 9);
+  assert.equal(CUE_EFFECT_PRESETS.length, 52);
+  assert.equal(CUE_EFFECT_IDS.size, 52);
+  assert.equal(CANVAS_SCENE_PRESETS.length, 13); // none + 8 GLSL scene effects + 4 light-spell presets
+  assert.equal(SCENE_EFFECT_IDS.size, 13);
   assert.equal(ALL_EFFECT_PRESETS.length, 65);
 
   for (const id of EXPECTED_CANVAS_EFFECTS) {
     assert.ok(SCENE_EFFECT_IDS.has(id), `Missing canvas effect: ${id}`);
     assert.ok(SCENE_EFFECT_INDEX[id] >= 1 && SCENE_EFFECT_INDEX[id] <= 8);
+    assert.equal(isLightSpellEffect(id), false);
+  }
+  for (const id of EXPECTED_LIGHT_SPELL_EFFECTS) {
+    assert.ok(SCENE_EFFECT_IDS.has(id), `Missing light-spell canvas effect: ${id}`);
+    assert.ok(SCENE_EFFECT_INDEX[id] >= 9 && SCENE_EFFECT_INDEX[id] <= 12);
+    assert.equal(isLightSpellEffect(id), true);
   }
   assert.equal(SCENE_EFFECT_INDEX.none, 0);
 
@@ -68,7 +83,7 @@ test('preset registry contains all CSS cue effects, built-ins, and 8 canvas effe
   assert.equal(groupedCount, CUE_EFFECT_PRESETS.length);
 });
 
-test('csSubParser accepts all 56 cue effects and round-trips scene-effect properties', () => {
+test('csSubParser accepts all 52 cue effects and round-trips scene-effect properties including light spells', () => {
   for (const preset of CUE_EFFECT_PRESETS) {
     const src = `
 <body>
@@ -91,7 +106,7 @@ test('csSubParser accepts all 56 cue effects and round-trips scene-effect proper
     );
   }
 
-  for (const scene of EXPECTED_CANVAS_EFFECTS) {
+  for (const scene of [...EXPECTED_CANVAS_EFFECTS, ...EXPECTED_LIGHT_SPELL_EFFECTS]) {
     const src = `
 <body>
   <span id="c1" class="c1">
@@ -269,12 +284,16 @@ test('SCENE_EFFECT_FRAG_SRC declares all required uniforms and balanced braces',
   const opens = (SCENE_EFFECT_FRAG_SRC.match(/\{/g) ?? []).length;
   const closes = (SCENE_EFFECT_FRAG_SRC.match(/\}/g) ?? []).length;
   assert.equal(opens, closes, 'Unbalanced braces in SCENE_EFFECT_FRAG_SRC');
-  for (let i = 1; i <= 8; i++) {
+  for (let i = 1; i <= 9; i++) {
     assert.ok(
       SCENE_EFFECT_FRAG_SRC.includes(`u_sceneEffect == ${i}`),
       `Missing shader branch for u_sceneEffect == ${i}`
     );
   }
+  assert.ok(
+    SCENE_EFFECT_FRAG_SRC.includes('u_sceneEffect >= 10 && u_sceneEffect <= 12'),
+    'Missing shader branch for light-element-2/3/4-axis (10..12)'
+  );
 });
 
 test('csSubParser parses and round-trips timed <scene> cues without creating dialog cues', () => {
@@ -399,17 +418,20 @@ test('resolveActiveSceneEffect prioritizes active SceneCue over dialog cue and b
     intensity: 1.1,
     speed: 2.2,
   });
+  assert.equal(resolveActiveSceneStartMs([cue], styles, [sceneCue]), 1000);
   assert.deepEqual(resolveActiveSceneEffect([cue], styles, []), {
     effect: 'matrix',
     intensity: 1.4,
     speed: 1.8,
   });
+  assert.equal(resolveActiveSceneStartMs([cue], styles, []), 0);
   styles.cueA.sceneEffect = 'none';
   assert.deepEqual(resolveActiveSceneEffect([cue], styles, []), {
     effect: 'snow',
     intensity: 0.7,
     speed: 1.0,
   });
+  assert.equal(resolveActiveSceneStartMs([cue], styles, []), 0);
 });
 
 test('resolvePresetInsertStartMs returns selected end or max end across all tracks', () => {
